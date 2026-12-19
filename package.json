@@ -1,0 +1,16 @@
+{
+  "name": "forge-core",
+  "version": "1.0.0",
+  "private": true,
+  "description": "ForgeCore — автономная студия разработки на смартфоне (HTML5, CSS3, Vanilla JS ES6+, Capacitor)",
+  "scripts": {
+    "sync": "npx cap sync android",
+    "open": "npx cap open android",
+    "build:apk": "cd android && ./gradlew assembleDebug"
+  },
+  "dependencies": {
+    "@capacitor/android": "^6.1.2",
+    "@capacitor/cli": "^6.1.2",
+    "@capacitor/core": "^6.1.2"
+  }
+}
