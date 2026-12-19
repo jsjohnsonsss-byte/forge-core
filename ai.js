@@ -1,9 +1,10 @@
 /* ============================================================
-   ForgeCore — ai.js (ШАГ 5): мульти-ролевый AI-шлюз.
-   Chat Completions API через universalFetch. 5 ролей
-   (theorist, technician, direct, router, doctor) с индивидуальными
+   ForgeCore — ai.js (FIX 2): мульти-ролевой AI-шлюз.
+   Chat Completions API через universalFetch. 5 ролей с индивидуальными
    моделями и шлюзами, 4 режима системных промптов, скользящее окно
    «Анти-хлам», сжатие сессий, защита от ошибок API и честный ping().
+   FIX: max_tokens передаётся в API ровно тем числом, что задал
+   пользователь — без потолка 32768.
    ============================================================ */
 
 import { universalFetch, redactSecrets } from './net.js';
@@ -13,7 +14,7 @@ export const ROLES = ['theorist', 'technician', 'direct', 'router', 'doctor'];
 export const ROLE_LABELS = {
   theorist: 'Теоретик',
   technician: 'Техник',
-  direct: 'Прямой режим',
+  direct: 'Прывor Прямой режим',
   router: 'Маршрутизатор',
   doctor: 'Доктор'
 };
@@ -28,9 +29,9 @@ const DEFAULT_SETTINGS = {
   models: { theorist: '', technician: '', direct: '', router: '', doctor: '' },
   params: { temperature: 0.7, topP: 1, maxTokens: DEFAULT_MAX_TOKENS, contextMessages: 24 },
   toggles: {
-    includeReasoning: false,      // при True reasoning_content добавляется к ответу
-    directUseProjectContext: true, // Прямой режим: тянуть ли ARCHITECTURE/DEVLOG или работать вслепую
-    doctorAutoPatch: false        // Доктор: разрешён ли сразу исправленный блок кода
+    includeReasoning: false,
+    directUseProjectContext: true,
+    doctorAutoPatch: false
   }
 };
 
@@ -65,13 +66,20 @@ export function getAiSettings() {
   return clone(settings);
 }
 
+/** Гарантированно возвращает положительное округлённое число max_tokens — без верхнего потолка. */
+function normalizeMaxTokens(value, fallback) {
+  const num = Number(value);
+  if (Number.isFinite(num) && num > 0) return Math.round(num);
+  return fallback > 0 ? fallback : DEFAULT_MAX_TOKENS;
+}
+
 export function getRoleConfig(role) {
-  const key = ROLES.includes(role) ? role : 'direct';
+  const key = ROLES.indexOf(role) >= 0 ? role : 'direct';
   const model = String(settings.models[key] || '').trim() || settings.fallbackModel;
   return {
     role: key,
     label: ROLE_LABELS[key],
-    model,
+    model: model,
     baseUrl: String(settings.baseUrl || DEFAULT_SETTINGS.baseUrl).replace(/\/+$/, ''),
     apiKey: settings.apiKey,
     params: clone(settings.params),
@@ -87,13 +95,14 @@ export function isReasoningModel(model) {
   return REASONING_RE.test(String(model || ''));
 }
 
-/** Собирает тело запроса: рассуждающие модели (flash-1017, r1, reasoner, o1, o3, thinking) не принимают temperature. */
+/** Собирает тело запроса: рассуждающие модели не принимают temperature; max_tokens — без верхнего лимита. */
 export function sanitizeParamsForModel(model, params) {
+  const p = params || {};
   const out = {};
-  if (params.temperature != null) out.temperature = params.temperature;
-  if (params.topP != null) out.top_p = params.topP;
+  if (p.temperature != null) out.temperature = p.temperature;
+  if (p.topP != null) out.top_p = p.topP;
   if (isReasoningModel(model)) delete out.temperature;
-  if (params.maxTokens != null) out.max_tokens = params.maxTokens;
+  if (p.maxTokens != null) out.max_tokens = normalizeMaxTokens(p.maxTokens, DEFAULT_MAX_TOKENS);
   return out;
 }
 
@@ -117,17 +126,18 @@ export function estimateTokens(text) {
 }
 
 /** Извлекает ответ из message.content и message.reasoning_content (при тумблере или пустом content). */
-export function extractAnswer(data, toggles = {}) {
+export function extractAnswer(data, toggles) {
+  const t = toggles || {};
   const choice = data && Array.isArray(data.choices) ? data.choices[0] : null;
   const msg = choice && choice.message ? choice.message : {};
   let text = msg.content == null ? '' : String(msg.content).trim();
   let reasoning = msg.reasoning_content == null ? '' : String(msg.reasoning_content).trim();
   if (!text && reasoning) {
     text = reasoning;
-  } else if (toggles.includeReasoning && reasoning) {
+  } else if (t.includeReasoning && reasoning) {
     text = text ? text + '\n\n' + reasoning : reasoning;
   }
-  return { text, reasoning };
+  return { text: text, reasoning: reasoning };
 }
 
 // ===================== УЧЁТ ТОКЕНОВ ПО РОЛЯМ =====================
@@ -156,7 +166,7 @@ function recordUsage(role, usageInfo, messages, answerText) {
     entry.completionTokens += completion;
     entry.totalTokens += Number(usageInfo.total_tokens) || (prompt + completion);
   } else {
-    const promptChars = messages.reduce((sum, m) => sum + String(m.content || '').length, 0);
+    const promptChars = messages.reduce(function (sum, m) { return sum + String(m.content || '').length; }, 0);
     entry.promptTokens += estimateTokens(promptChars);
     entry.completionTokens += estimateTokens(answerText);
     entry.totalTokens = entry.promptTokens + entry.completionTokens;
@@ -187,10 +197,10 @@ export function resetUsage(role) {
 
 export function formatFilesForPrompt(files) {
   const list = (Array.isArray(files) ? files : [])
-    .filter((f) => f && f.path && f.content != null)
+    .filter(function (f) { return f && f.path && f.content != null; })
     .slice(0, 12);
   if (list.length === 0) return '';
-  const parts = list.map((f) => '--- файл: ' + f.path + ' ---\n' + String(f.content).slice(0, 12000));
+  const parts = list.map(function (f) { return '--- файл: ' + f.path + ' ---\n' + String(f.content).slice(0, 12000); });
   return '=== ФАЙЛЫ ПРОЕКТА (истина; менять только по задаче) ===\n' + parts.join('\n\n') + '\n=== КОНЕЦ ФАЙЛОВ ===';
 }
 
@@ -200,9 +210,10 @@ function formatEvidenceForPrompt(evidence) {
   try { return JSON.stringify(evidence).slice(0, 12000); } catch (err) { return String(evidence).slice(0, 12000); }
 }
 
-export function buildSystemPrompt(role, opts = {}) {
-  const archText = opts.archText ? String(opts.archText) : '';
-  const devlogText = opts.devlogText ? String(opts.devlogText) : '';
+export function buildSystemPrompt(role, opts) {
+  const options = opts || {};
+  const archText = options.archText ? String(options.archText) : '';
+  const devlogText = options.devlogText ? String(options.devlogText) : '';
 
   if (role === 'theorist') {
     const lines = [
@@ -215,7 +226,11 @@ export function buildSystemPrompt(role, opts = {}) {
       'ТЗ должно быть достаточно подробным, чтобы Техник выполнил работу без дополнительных вопросов.',
       'Пиши по-русски, дружелюбно и структурно.'
     ];
-    if (archText) lines.push('', '=== ARCHITECTURE.md (контекст проекта) ===', archText.slice(0, 12000));
+    if (archText) {
+      lines.push('');
+      lines.push('=== ARCHITECTURE.md (контекст проекта) ===');
+      lines.push(archText.slice(0, 12000));
+    }
     return lines.join('\n');
   }
 
@@ -234,9 +249,16 @@ export function buildSystemPrompt(role, opts = {}) {
       '- никогда не используй заглушки вроде "...": если файл большой — пиши его полностью.',
       'Если задача непонятна — задай уточняющий вопрос и файлы не создавай.'
     ];
-    const filesBlock = formatFilesForPrompt(opts.files);
-    if (archText) lines.push('', '=== ARCHITECTURE.md ===', archText.slice(0, 8000));
-    if (filesBlock) lines.push('', filesBlock);
+    const filesBlock = formatFilesForPrompt(options.files);
+    if (archText) {
+      lines.push('');
+      lines.push('=== ARCHITECTURE.md ===');
+      lines.push(archText.slice(0, 8000));
+    }
+    if (filesBlock) {
+      lines.push('');
+      lines.push(filesBlock);
+    }
     return lines.join('\n');
   }
 
@@ -247,8 +269,14 @@ export function buildSystemPrompt(role, opts = {}) {
     ];
     if (settings.toggles.directUseProjectContext && (archText || devlogText)) {
       lines.push('Контекст проекта (используй как справку, не упоминай, что видишь эти файлы):');
-      if (archText) lines.push('=== ARCHITECTURE.md ===', archText.slice(0, 8000));
-      if (devlogText) lines.push('=== DEVLOG.md ===', devlogText.slice(0, 4000));
+      if (archText) {
+        lines.push('=== ARCHITECTURE.md ===');
+        lines.push(archText.slice(0, 8000));
+      }
+      if (devlogText) {
+        lines.push('=== DEVLOG.md ===');
+        lines.push(devlogText.slice(0, 4000));
+      }
     }
     return lines.join('\n');
   }
@@ -264,8 +292,12 @@ export function buildSystemPrompt(role, opts = {}) {
     if (settings.toggles.doctorAutoPatch) {
       lines.push('Тумблер авто-патча включён: вместе с рецептом можешь сразу выдать исправленный файл блоком из четырёх обратных кавычек с путём (пример: ````js:src/app.js).');
     }
-    const evidence = formatEvidenceForPrompt(opts.evidence);
-    if (evidence) lines.push('', '=== УЛИКИ (сырые данные с устройства и GitHub) ===', evidence);
+    const evidence = formatEvidenceForPrompt(options.evidence);
+    if (evidence) {
+      lines.push('');
+      lines.push('=== УЛИКИ (сырые данные с устройства и GitHub) ===');
+      lines.push(evidence);
+    }
     return lines.join('\n');
   }
 
@@ -287,12 +319,12 @@ export function buildSystemPrompt(role, opts = {}) {
 export function stripOldCodeBlocks(messages, keepRecent) {
   const keep = Math.max(0, keepRecent | 0);
   const total = messages.length;
-  return messages.map((msg, i) => {
+  return messages.map(function (msg, i) {
     const isRecent = i >= total - keep;
     if (isRecent || !msg || typeof msg.content !== 'string') return msg;
-    const stripped = msg.content.replace(/(`{3,4})[\s\S]*?\1/g, (m) => {
-      const lines = m.split('\n').length;
-      return '[ForgeCore: старый код скрыт, ' + lines + ' строк]';
+    const stripped = msg.content.replace(/(`{3,4})[\s\S]*?\1/g, function (match) {
+      const lineCount = match.split('\n').length;
+      return '[ForgeCore: старый код скрыт, ' + lineCount + ' строк]';
     });
     return { role: msg.role, content: stripped };
   });
@@ -314,11 +346,15 @@ function normalizeRoutingPath(raw) {
 function parseRoutingJson(text, allowed) {
   const source = String(text || '');
   const candidates = [];
-  const tryParse = (raw) => {
+  const tryParse = function (raw) {
     try {
       const value = JSON.parse(raw);
       const list = Array.isArray(value) ? value : (value && Array.isArray(value.files) ? value.files : null);
-      if (list) for (const item of list) { if (typeof item === 'string') candidates.push(item); }
+      if (list) {
+        for (const item of list) {
+          if (typeof item === 'string') candidates.push(item);
+        }
+      }
     } catch (err) { /* не JSON — пробуем дальше */ }
   };
   tryParse(source);
@@ -330,7 +366,7 @@ function parseRoutingJson(text, allowed) {
   const picked = [];
   for (const c of candidates) {
     const normalized = normalizeRoutingPath(c);
-    if (allowedSet.has(normalized) && !picked.includes(normalized)) picked.push(normalized);
+    if (allowedSet.has(normalized) && picked.indexOf(normalized) === -1) picked.push(normalized);
     if (picked.length >= 3) break;
   }
   return picked;
@@ -338,29 +374,31 @@ function parseRoutingJson(text, allowed) {
 
 export function guessFilesHeuristically(task, filePaths) {
   const text = String(task || '').toLowerCase();
-  const words = text.split(/[^a-zа-яё0-9_]+/i).filter((w) => w.length > 2);
-  const scored = (Array.isArray(filePaths) ? filePaths : []).map((raw) => {
+  const words = text.split(/[^a-zа-яё0-9_]+/i).filter(function (w) { return w.length > 2; });
+  const scored = (Array.isArray(filePaths) ? filePaths : []).map(function (raw) {
     const path = String(raw || '');
     const lower = path.toLowerCase();
     let score = 0;
-    if (text.includes(lower)) score += 10;
+    if (text.indexOf(lower) !== -1) score += 10;
     const base = lower.split('/').pop();
     if (base) {
       const stem = base.replace(/\.[a-z0-9]+$/, '');
-      if (stem.length > 2 && text.includes(stem)) score += 3;
+      if (stem.length > 2 && text.indexOf(stem) !== -1) score += 3;
     }
-    for (const w of words) { if (lower.includes(w)) score += w.length; }
+    for (const w of words) {
+      if (lower.indexOf(w) !== -1) score += w.length;
+    }
     if (/(^|\/)(index|app|main|styles)\./.test(lower)) score += 1;
-    return { path, score };
+    return { path: path, score: score };
   });
-  return scored.sort((a, b) => b.score - a.score).slice(0, 3).map((item) => item.path);
+  return scored.sort(function (a, b) { return b.score - a.score; }).slice(0, 3).map(function (item) { return item.path; });
 }
 
 /** Запрашивает у маршрутизатора 1–3 нужных файла; при сбое — эвристический fallback. */
 export async function routeFilesForTask(task, filePaths, archText) {
   const paths = (Array.isArray(filePaths) ? filePaths : [])
-    .map((p) => String(p || '').trim())
-    .filter((p) => p.length > 0)
+    .map(function (p) { return String(p || '').trim(); })
+    .filter(function (p) { return p.length > 0; })
     .slice(0, 400);
   if (paths.length === 0) return [];
   const taskText = String(task || '').slice(0, 1500);
@@ -378,20 +416,23 @@ export async function routeFilesForTask(task, filePaths, archText) {
 
 // ===================== ЯДРО: ЗАПРОС К Chat CompletIONS API =====================
 
-export async function chatCompletion(role, messages, opts = {}) {
+export async function chatCompletion(role, messages, opts) {
+  const options = opts || {};
   const cfg = getRoleConfig(role);
   const cleanMessages = (Array.isArray(messages) ? messages : [])
-    .filter((m) => m && (m.role === 'system' || m.role === 'user' || m.role === 'assistant'))
-    .map((m) => ({ role: m.role, content: redactSecrets(String(m.content == null ? '' : m.content)) }));
+    .filter(function (m) { return m && (m.role === 'system' || m.role === 'user' || m.role === 'assistant'); })
+    .map(function (m) {
+      return { role: m.role, content: redactSecrets(String(m.content == null ? '' : m.content)) };
+    });
   if (cleanMessages.length === 0) throw new Error('chatCompletion: пустой запрос');
-  const params = Object.assign({}, cfg.params, opts.params || {});
-  if (opts.maxTokens != null) params.maxTokens = opts.maxTokens;
+  const params = Object.assign({}, cfg.params, options.params || {});
+  if (options.maxTokens != null) params.maxTokens = options.maxTokens;
   const body = sanitizeParamsForModel(cfg.model, params);
   body.model = cfg.model;
   body.messages = cleanMessages;
   const headers = { 'Content-Type': 'application/json' };
   if (cfg.apiKey) headers['Authorization'] = 'Bearer ' + cfg.apiKey;
-  const res = await universalFetch(chatEndpoint(cfg.baseUrl), { method: 'POST', headers, body });
+  const res = await universalFetch(chatEndpoint(cfg.baseUrl), { method: 'POST', headers: headers, body: body });
   if (!res.ok) throw apiErrorFrom(res, cfg);
   const data = res.data || {};
   const answer = extractAnswer(data, cfg.toggles);
@@ -408,23 +449,25 @@ export async function chatCompletion(role, messages, opts = {}) {
 }
 
 /** Ролевой чат: строит системный промпт, скользящее окно истории и выполняет запрос. */
-export async function roleChat(role, history, opts = {}) {
+export async function roleChat(role, history, opts) {
+  const options = opts || {};
   const cfg = getRoleConfig(role);
-  const window = buildSlidingWindow(history, opts.contextMessages);
-  const system = buildSystemPrompt(role, opts);
+  const window = buildSlidingWindow(history, options.contextMessages);
+  const system = buildSystemPrompt(role, options);
   const messages = [{ role: 'system', content: system }].concat(window);
-  return chatCompletion(role, messages, opts);
+  return chatCompletion(role, messages, options);
 }
 
 // ===================== СЖАТИЕ ЧАТА И PING =====================
 
 /** Кнопка «Сжать чат 🧹»: сворачивает историю в компактную выжимку с сохранением решений. */
-export async function summarizeSession(messages, opts = {}) {
-  const limit = Number(opts.limit) > 0 ? Number(opts.limit) : 30;
+export async function summarizeSession(messages, opts) {
+  const options = opts || {};
+  const limit = Number(options.limit) > 0 ? Number(options.limit) : 30;
   const history = (Array.isArray(messages) ? messages : []).slice(-limit);
   if (history.length === 0) throw new Error('summarizeSession: история пуста');
   const transcript = history
-    .map((m) => (m.role === 'user' ? 'Пользователь: ' : 'AI: ') + String(m.content || '').slice(0, 2000))
+    .map(function (m) { return (m.role === 'user' ? 'Пользователь: ' : 'AI: ') + String(m.content || '').slice(0, 2000); })
     .join('\n\n');
   const prompt = [
     'Сожми историю чата проекта в компактную выжимку для передачи модели в новом чате.',
