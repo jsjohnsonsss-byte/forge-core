@@ -1,12 +1,13 @@
 /* ============================================================
-   ForgeCore — settings-ui.js (FIX 2): «Пульт управления ИИ».
+   ForgeCore — settings-ui.js (FIX 3): «Пульт управления ИИ».
    Шаблоны площадок, 5 моделей ролей, 4 кастомных тарифа,
    ползунки и тумблеры (в т.ч. индивидуально по чатам),
    экспорт/импорт базы по выбранному пути (AES-GCM) и
    очистка старых снапшотов. Правило «без ругани при пустых полях».
-   FIX: Max Tokens — ползунок до 131072 + свободное числовое поле
-   без верхнего лимита (значение сохраняется в базу и уходит
-   в max_tokens без потолка 32768).
+   FIX 3: ручной ввод Max Tokens и числовых параметров без сброса —
+   во время набора DOM не перерисовывается и значение не подменяется
+   на дефолт; валидация (пустое поле → 16384) — по change/blur
+   или при нажатии «Сохранить».
    ============================================================ */
 
 import {
@@ -20,6 +21,8 @@ import { setDiffGuardConfig, getDiffGuardConfig, DIFF_GUARD_DEFAULTS } from './p
 import { saveKeyProfile, getActiveKeyProfile, listKeyProfiles, exportDatabase, importDatabase, listProjects, listSnapshots, deleteSnapshot } from './db.js';
 
 const CONSOLE_STORE_KEY = 'forgecore-console-v1';
+const MAX_TOKENS_SLIDER_MAX = 131072;
+const MAX_TOKENS_EMPTY_FALLBACK = 16384;
 const ROLE_TITLES = { theorist: 'Теоретик', technician: 'Техник', direct: 'Прямой режим', router: 'Маршрутизатор', doctor: 'Доктор' };
 
 // ===================== ШАБЛОНЫ ПЛОЩАДОК =====================
@@ -131,7 +134,7 @@ function el(tag, attrs, children) {
       if (key === 'class') node.className = value;
       else if (key === 'text') node.textContent = value;
       else if (key === 'html') node.innerHTML = value;
-      else if (key.startsWith('on')) node.addEventListener(key.slice(2), value);
+      else if (key.startsWith('on') && typeof value === 'function') node.addEventListener(key.slice(2), value);
       else if (value !== null && value !== undefined) node.setAttribute(key, value);
     }
   }
@@ -155,11 +158,11 @@ function field(labelText, inputNode) {
 }
 
 function numberInput(id, value, step) {
-  return el('input', { id, class: 'text-input', type: 'number', step: step || '0.1', inputmode: 'decimal', value: String(value) });
+  return el('input', { id: id, class: 'text-input', type: 'number', step: step || '0.1', inputmode: 'decimal', value: String(value) });
 }
 
 function toggleRow(id, title, desc, checked) {
-  const box = el('input', { type: 'checkbox', id });
+  const box = el('input', { type: 'checkbox', id: id });
   box.checked = Boolean(checked);
   const status = el('span', { class: 'choice-card__desc', id: id + 'Status', text: checked ? 'ON' : 'OFF' });
   box.addEventListener('change', function () { status.textContent = box.checked ? 'ON' : 'OFF'; });
@@ -175,7 +178,7 @@ function toggleRow(id, title, desc, checked) {
 
 function sliderRow(id, labelText, min, max, step, value, suffix) {
   const out = el('output', { id: id + 'Value', text: String(value) + (suffix || '') });
-  const input = el('input', { type: 'range', id, class: 'ai-slider', min: String(min), max: String(max), step: String(step), value: String(value) });
+  const input = el('input', { type: 'range', id: id, class: 'ai-slider', min: String(min), max: String(max), step: String(step), value: String(value) });
   input.addEventListener('input', function () { out.textContent = input.value + (suffix || ''); });
   return el('div', { class: 'slider-row' }, [
     el('div', { class: 'slider-row__head' }, [el('label', { for: id, text: labelText }), out]),
@@ -183,7 +186,14 @@ function sliderRow(id, labelText, min, max, step, value, suffix) {
   ]);
 }
 
-/** Ползунок + свободное числовое поле без верхнего лимита (для Max Tokens). */
+/**
+ * Ползунок + свободное числовое поле без верхнего лимита (Max Tokens).
+ * Правила ввода (FIX 3):
+ * - движение ползунка — явное действие: синхронизирует число;
+ * - ручной набор (input) — DOM не перерисовывается, значение поля не подменяется:
+ *   ползунок и подпись обновляются в фоне только при валидном числе;
+ * - change/blur — валидация: пустое или невалидное поле → 16384.
+ */
 function sliderWithNumber(id, labelText, min, max, step, value, numberId) {
   const out = el('output', { id: id + 'Value', text: String(value) });
   const num = el('input', {
@@ -197,28 +207,44 @@ function sliderWithNumber(id, labelText, min, max, step, value, numberId) {
     value: String(value)
   });
   const input = el('input', {
-    type: 'range', id, class: 'ai-slider',
+    type: 'range', id: id, class: 'ai-slider',
     min: String(min), max: String(max), step: String(step),
     value: String(Math.min(Number(value) || value, max))
   });
+
   input.addEventListener('input', function () {
     out.textContent = input.value;
     num.value = input.value;
   });
+
   num.addEventListener('input', function () {
-    const v = Number(num.value);
-    if (Number.isFinite(v) && v > 0) {
+    const raw = num.value;
+    const v = Number(raw);
+    if (raw !== '' && Number.isFinite(v) && v > 0) {
       out.textContent = String(Math.round(v));
       input.value = String(Math.min(v, max));
     }
   });
-  const wrap = el('div', { class: 'slider-row' }, [
+
+  const validateOnCommit = function () {
+    const raw = num.value;
+    const v = Number(raw);
+    if (raw === '' || !Number.isFinite(v) || v <= 0) {
+      num.value = String(MAX_TOKENS_EMPTY_FALLBACK);
+    }
+    const finalV = Number(num.value);
+    out.textContent = String(Math.round(finalV));
+    input.value = String(Math.min(finalV, max));
+  };
+  num.addEventListener('change', validateOnCommit);
+  num.addEventListener('blur', validateOnCommit);
+
+  return el('div', { class: 'slider-row' }, [
     el('div', { class: 'slider-row__head' }, [el('label', { for: id, text: labelText }), out]),
     input,
     el('div', { class: 'console-note', text: 'Или введите точное число вручную — без верхнего потолка:' }),
     num
   ]);
-  return wrap;
 }
 
 // ===================== ПОСТРОЕНИЕ РАСШИРЕННОГО ПУЛЬТА =====================
@@ -294,7 +320,7 @@ function ensureConsoleLayout() {
   const sendTempToggle = toggleRow('toggleSendTemperature', 'Передавать Temperature в API', 'При OFF температура не уходит в запрос; для reasoning-моделей защита от 400 включена всегда', consoleState.toggles.sendTemperature !== false);
   sliderSection.appendChild(sendTempToggle);
   sliderSection.appendChild(sliderRow('consoleSliderTemperature', 'Temperature (0.0–1.0)', 0, 1, 0.1, consoleState.params.temperature, ''));
-  sliderSection.appendChild(sliderWithNumber('consoleSliderMaxTokens', 'Max Tokens (ползунок до 131072 + свободный ввод)', 2048, 131072, 2048, consoleState.params.maxTokens, 'consoleMaxTokensNumber'));
+  sliderSection.appendChild(sliderWithNumber('consoleSliderMaxTokens', 'Max Tokens (ползунок до 131072 + свободный ввод)', 2048, MAX_TOKENS_SLIDER_MAX, 2048, consoleState.params.maxTokens, 'consoleMaxTokensNumber'));
   sliderSection.appendChild(sliderRow('consoleSliderContext', 'Глубина памяти чата (Хвост истории, 0–10)', 0, 10, 1, consoleState.params.contextMessages, ''));
   root.appendChild(sliderSection);
 
@@ -368,7 +394,7 @@ function refreshPerRoleSliders(role) {
   const maxTNum = byId('consoleMaxTokensNumber');
   const ctx = byId('consoleSliderContext');
   if (temp) temp.value = String(perRole.temperature != null ? perRole.temperature : consoleState.params.temperature);
-  if (maxT) maxT.value = String(perRole.maxTokens != null ? Math.min(perRole.maxTokens, 131072) : Math.min(consoleState.params.maxTokens, 131072));
+  if (maxT) maxT.value = String(perRole.maxTokens != null ? Math.min(perRole.maxTokens, MAX_TOKENS_SLIDER_MAX) : Math.min(consoleState.params.maxTokens, MAX_TOKENS_SLIDER_MAX));
   if (maxTNum) maxTNum.value = String(perRole.maxTokens != null ? perRole.maxTokens : consoleState.params.maxTokens);
   if (ctx) ctx.value = String(perRole.context != null ? perRole.context : consoleState.params.contextMessages);
   for (const id of ['consoleSliderTemperature', 'consoleSliderMaxTokens', 'consoleSliderContext']) {
@@ -442,13 +468,15 @@ function applyTogglesToUi(savedConsole) {
   }
 }
 
+/** Перерисовка значений — ТОЛЬКО при явных действиях (загрузка, сброс, смена роли).
+ *  К событию 'input' эта функция больше НЕ привязана (FIX 3). */
 function refreshAllValues() {
   const values = {
     consoleSliderTemperature: consoleState.params.temperature,
-    consoleSliderMaxTokens: Math.min(consoleState.params.maxTokens, 131072),
+    consoleSliderMaxTokens: Math.min(consoleState.params.maxTokens, MAX_TOKENS_SLIDER_MAX),
     consoleSliderContext: consoleState.params.contextMessages,
     sliderTemperature: consoleState.params.temperature,
-    sliderMaxTokens: Math.min(consoleState.params.maxTokens, 131072),
+    sliderMaxTokens: Math.min(consoleState.params.maxTokens, MAX_TOKENS_SLIDER_MAX),
     sliderContext: consoleState.params.contextMessages
   };
   for (const id of Object.keys(values)) {
@@ -475,22 +503,26 @@ function readToggle(id, fallback) {
   return node ? node.checked : fallback;
 }
 
-/**
- * Сбор состояния пульта. Правило «без ругани при пустых полях»:
- * пустая модель любой роли или тарифа молча получает FALLBACK_MODEL
- * с ценой 0.4 / 80 — без ошибок и блокировок.
- * Max Tokens читается в приоритете из свободного числового поля
- * (без потолка), затем из ползунка.
- */
+/** Читает Max Tokens из числового поля: пустое или невалидное → 16384. */
+function readMaxTokens() {
+  const node = byId('consoleMaxTokensNumber');
+  const raw = node ? String(node.value || '').trim() : '';
+  if (raw === '') return MAX_TOKENS_EMPTY_FALLBACK;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) return MAX_TOKENS_EMPTY_FALLBACK;
+  return Math.round(n);
+}
+
 export function collectConsoleState() {
   const roleSelector = byId('consoleRoleSelector');
   const activeRole = roleSelector ? roleSelector.value : 'technician';
   const perRole = JSON.parse(JSON.stringify(consoleState.perRole));
-  const maxTokensValue = readNumber('consoleMaxTokensNumber', 0);
+  const maxTokensValue = readMaxTokens();
   const maxTokensSlider = readNumber('consoleSliderMaxTokens', consoleState.params.maxTokens);
+  const resolvedMaxTokens = maxTokensValue > 0 ? maxTokensValue : (maxTokensSlider > 0 ? Math.round(maxTokensSlider) : MAX_TOKENS_EMPTY_FALLBACK);
   perRole[activeRole] = {
     temperature: readNumber('consoleSliderTemperature', consoleState.params.temperature),
-    maxTokens: maxTokensValue > 0 ? Math.round(maxTokensValue) : maxTokensSlider,
+    maxTokens: resolvedMaxTokens,
     context: readNumber('consoleSliderContext', consoleState.params.contextMessages)
   };
   const models = {};
@@ -524,7 +556,7 @@ export function collectConsoleState() {
     params: {
       temperature: readNumber('consoleSliderTemperature', 0.7),
       topP: readNumber('sliderTopP', 1),
-      maxTokens: maxTokensValue > 0 ? Math.round(maxTokensValue) : maxTokensSlider,
+      maxTokens: resolvedMaxTokens,
       contextMessages: readNumber('consoleSliderContext', 6)
     },
     toggles: {
@@ -647,7 +679,7 @@ export function resetConsole() {
 // ===================== ПАРАМЕТРЫ ДЛЯ ЧАТОВ =====================
 
 export function getRoleParams(role) {
-  const key = ROLES.includes(role) ? role : 'direct';
+  const key = ROLES.indexOf(role) >= 0 ? role : 'direct';
   const perRole = consoleState.perRole[key] || {};
   const useTemp = consoleState.toggles.sendTemperature !== false;
   return {
@@ -702,10 +734,8 @@ export function initConsoleUI() {
       });
     }
     if (resetBtn) resetBtn.addEventListener('click', function () { resetConsole(); });
-    for (const id of ['consoleSliderTemperature', 'consoleSliderMaxTokens', 'consoleSliderContext', 'consoleMaxTokensNumber']) {
-      const node = byId(id);
-      if (node) node.addEventListener('input', refreshAllValues);
-    }
+    // FIX 3: числовые поля и ползунки НЕ привязаны к input-перерисовке —
+    // обработчики повешены при создании элементов в sliderRow/sliderWithNumber.
     uiReady = true;
   }
   loadConsoleFromProfile().catch(function (err) { if (window.forgeShowError) window.forgeShowError(String(err.message || err)); });
