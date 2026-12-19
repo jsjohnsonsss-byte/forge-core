@@ -783,3 +783,55 @@ export async function cleanupOldSnapshots(keepPerProject = 10) {
   setStatus(message);
   return { ok: true, removed, keep, message };
 }
+
+
+/* ===== Ручной ввод числовых параметров без жёстких верхних ограничений ползунка ===== */
+
+const MANUAL_NUMERIC = {
+  maxTokens: { path: ['params', 'maxTokens'], min: 64, integer: true },
+  contextMessages: { path: ['params', 'contextMessages'], min: 0, integer: true },
+  temperature: { path: ['params', 'temperature'], min: 0, max: 2, integer: false },
+  topP: { path: ['params', 'topP'], min: 0, max: 1, integer: false },
+  budgetLimit: { path: ['budgetLimit'], min: 0, integer: false }
+};
+
+export function applyManualNumericParam(name, rawValue) {
+  const spec = MANUAL_NUMERIC[name];
+  if (!spec) throw new Error('Неизвестный числовой параметр: ' + name);
+  const num = Number(rawValue);
+  if (!Number.isFinite(num)) throw new Error('Введите корректное число');
+  let value = spec.integer ? Math.round(num) : Math.round(num * 100) / 100;
+  if (spec.min != null) value = Math.max(spec.min, value);
+  if (spec.max != null) value = Math.min(spec.max, value);
+  const patch = {};
+  let cursor = patch;
+  for (let i = 0; i < spec.path.length; i += 1) {
+    const key = spec.path[i];
+    if (i === spec.path.length - 1) cursor[key] = value;
+    else { cursor[key] = {}; cursor = cursor[key]; }
+  }
+  const next = setConsoleState(patch);
+  syncNumericInputs();
+  return next;
+}
+
+function syncNumericInputs() {
+  const values = {
+    consoleSliderTemperature: consoleState.params.temperature,
+    consoleSliderMaxTokens: consoleState.params.maxTokens,
+    consoleSliderContext: consoleState.params.contextMessages,
+    sliderTemperature: consoleState.params.temperature,
+    sliderMaxTokens: consoleState.params.maxTokens,
+    sliderContext: consoleState.params.contextMessages
+  };
+  for (const id of Object.keys(values)) {
+    const input = byId(id);
+    const output = byId(id + 'Value');
+    const real = values[id];
+    if (input) {
+      const max = Number(input.max);
+      input.value = String(Number.isFinite(max) ? Math.min(real, max) : real);
+    }
+    if (output) output.textContent = String(real);
+  }
+}
