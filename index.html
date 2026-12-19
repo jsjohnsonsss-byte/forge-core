@@ -1,0 +1,522 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#0B0D12">
+  <meta name="color-scheme" content="dark">
+  <title>ForgeCore</title>
+
+  <!-- Глобальный перехватчик ошибок: красный закрываемый баннер вверху + контейнер тостов внизу -->
+  <script>
+    (function () {
+      'use strict';
+
+      var domReady = false;
+      var pending = [];
+
+      function flush() {
+        domReady = true;
+        for (var i = 0; i < pending.length; i++) {
+          try { pending[i](); } catch (e) { /* не падаем внутри перехватчика */ }
+        }
+        pending = [];
+      }
+
+      function whenReady(fn) {
+        if (domReady) { fn(); return; }
+        pending.push(fn);
+      }
+
+      if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', flush, { once: true });
+      } else {
+        flush();
+      }
+
+      function ensureToastContainer() {
+        var tc = document.getElementById('toastContainer');
+        if (!tc) {
+          tc = document.createElement('div');
+          tc.id = 'toastContainer';
+          tc.className = 'toast-container';
+          tc.setAttribute('aria-live', 'polite');
+          tc.setAttribute('hidden', '');
+          document.body.appendChild(tc);
+        }
+        return tc;
+      }
+
+      function showBanner(message) {
+        whenReady(function () {
+          try {
+            ensureToastContainer();
+            var banner = document.getElementById('errorBanner');
+            if (!banner) {
+              banner = document.createElement('div');
+              banner.id = 'errorBanner';
+              banner.className = 'error-banner';
+              banner.setAttribute('role', 'alert');
+
+              var text = document.createElement('div');
+              text.id = 'errorBannerText';
+              text.className = 'error-banner__text';
+
+              var close = document.createElement('button');
+              close.id = 'errorBannerClose';
+              close.type = 'button';
+              close.className = 'error-banner__close';
+              close.setAttribute('aria-label', 'Закрыть');
+              close.textContent = '×';
+              close.addEventListener('click', function () {
+                if (banner.parentNode) { banner.parentNode.removeChild(banner); }
+              });
+
+              banner.appendChild(text);
+              banner.appendChild(close);
+              document.body.appendChild(banner);
+            }
+            var t = document.getElementById('errorBannerText');
+            if (t) { t.textContent = message; }
+          } catch (e) { /* тишина в перехватчике */ }
+        });
+      }
+
+      window.forgeShowError = showBanner;
+
+      window.addEventListener('error', function (event) {
+        var msg = (event && event.message) ? event.message : 'Неизвестная ошибка';
+        var where = '';
+        if (event && event.filename) {
+          where = ' [' + event.filename + (event.lineno ? ':' + event.lineno : '') + ']';
+        }
+        showBanner('⚠ Ошибка: ' + msg + where);
+      });
+
+      window.addEventListener('unhandledrejection', function (event) {
+        var reason = event ? event.reason : null;
+        var msg;
+        if (reason && reason.message) { msg = reason.message; }
+        else if (reason !== undefined && reason !== null) { msg = String(reason); }
+        else { msg = 'Неизвестный сбой промиса'; }
+        showBanner('⚠ Сбой: ' + msg);
+      });
+    })();
+  </script>
+
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+  <!-- Скрытый контейнер для исчезающих нижних тостов уведомлений -->
+  <div id="toastContainer" class="toast-container" aria-live="polite" hidden></div>
+
+  <!-- ===================== Каркас приложения ===================== -->
+  <div id="appShell" class="app-shell">
+
+    <!-- Липкая верхняя шапка -->
+    <header id="appHeader" class="app-header">
+      <button id="btnMenu" class="icon-btn" aria-label="Открыть боковое меню">☰</button>
+      <div id="headerProjectName" class="app-header__project" title="Активный проект">ForgeCore</div>
+      <div class="app-header__actions">
+        <button id="btnArchMemory" class="icon-btn" aria-label="ARCHITECTURE.md" title="Память: ARCHITECTURE.md">📐</button>
+        <button id="btnDevlogMemory" class="icon-btn" aria-label="DEVLOG.md" title="Память: DEVLOG.md">📘</button>
+        <button id="btnConsole" class="icon-btn" aria-label="Пульт ИИ" title="Пульт настроек ИИ">🎛</button>
+        <button id="btnGithubPages" class="icon-btn" aria-label="GitHub Pages" title="Живая ссылка GitHub Pages">🌐</button>
+      </div>
+    </header>
+
+    <!-- Панель управления активным чатом (закреплена под шапкой) -->
+    <section id="chatControlPanel" class="chat-controls" aria-label="Управление активным чатом">
+      <div class="room-tabs" role="tablist" aria-label="Комнаты чата">
+        <button id="roomTheoretic" class="room-tab room-tab--active" data-room="theoretic" role="tab" aria-selected="true">🧠 Теоретик</button>
+        <button id="roomTechnic" class="room-tab" data-room="technic" role="tab" aria-selected="false">🔧 Техник</button>
+        <button id="roomDirect" class="room-tab" data-room="direct" role="tab" aria-selected="false">⚡ Прямой</button>
+      </div>
+      <div class="chat-controls__row">
+        <select id="branchSelect" class="branch-select" aria-label="Ветка истории">
+          <option value="main">ветка: main</option>
+        </select>
+        <button id="btnNewChat" class="btn btn--ghost btn--compact">+ Новый чат</button>
+      </div>
+    </section>
+
+    <!-- Экраны пяти вкладок -->
+    <main id="screensContainer" class="screens">
+
+      <!-- ============ ВКЛАДКА: ЧАТ ============ -->
+      <section id="screenChat" class="screen screen--active">
+
+        <div id="chatFeedWrap" class="chat-feed-wrap">
+          <div id="chatFeed" class="chat-feed" aria-live="polite"></div>
+
+          <div class="jump-buttons">
+            <button id="btnJumpUp" class="jump-btn" aria-label="Прыжок к началу чата">↑</button>
+            <button id="btnJumpDown" class="jump-btn" aria-label="Прыжок к концу чата">↓</button>
+          </div>
+
+          <div id="welcomeCard" class="welcome-card">
+            <div class="welcome-card__emoji">🛠</div>
+            <div class="welcome-card__title">Добро пожаловать в ForgeCore</div>
+            <p class="welcome-card__text">Автономная студия разработки у вас в кармане. Выберите проект или запустите Мастер старта, чтобы создать новый.</p>
+            <button id="btnStartWizard" class="btn btn--primary">🚀 Запустить Мастер старта</button>
+          </div>
+        </div>
+
+        <!-- Фиксированная нижняя зона ввода -->
+        <section id="inputZone" class="input-zone" aria-label="Зона ввода сообщения">
+
+          <div id="execStatus" class="exec-status" hidden>
+            <span class="exec-status__icon">⏳</span>
+            <span id="execStatusText" class="exec-status__text">Читаю карту...</span>
+            <span id="execStatusTimer" class="exec-status__timer">0с</span>
+          </div>
+
+          <div id="tariffStrip" class="tariff-strip" role="group" aria-label="Тарифы модели">
+            <button id="tariffEconomy" class="tariff-btn tariff-btn--active" data-tariff="economy" title="Тариф Эконом">Эконом</button>
+            <button id="tariffExpert" class="tariff-btn" data-tariff="expert" title="Тариф Знаток">Знаток</button>
+            <button id="tariffProfi" class="tariff-btn" data-tariff="profi" title="Тариф Профи">Профи</button>
+            <button id="tariffMaster" class="tariff-btn" data-tariff="master" title="Тариф Мастер">Мастер</button>
+          </div>
+
+          <div id="costForecast" class="cost-forecast">Прогноз: ≈ <span id="forecastAmount">0.00</span> <span id="forecastCurrency">₽</span> за ответ</div>
+
+          <div class="input-row">
+            <textarea id="messageInput" class="message-input" rows="2" placeholder="Опишите задачу, идею или вопрос..."></textarea>
+            <button id="btnExpandInput" class="icon-btn input-expand" aria-label="Развернуть поле ввода на весь экран">⤢</button>
+          </div>
+
+          <div class="input-actions">
+            <button id="btnAttachFiles" class="btn btn--ghost btn--compact">+ Файлы</button>
+            <div id="expenseCounter" class="expense-counter" title="Расходы: текущий режим / всего по проекту">
+              <span id="expenseMode">Эконом</span>
+              <span class="expense-counter__sep">•</span>
+              <span id="expenseSession">0.00 ₽</span>
+              <span class="expense-counter__sep">/</span>
+              <span id="expenseTotal">0.00 ₽</span>
+            </div>
+            <button id="btnSend" class="btn btn--primary btn--compact"><span id="sendLabel">Отправить</span></button>
+          </div>
+
+        </section>
+      </section>
+
+      <!-- ============ ВКЛАДКА: ДОКТОР (полноценный чат) ============ -->
+      <section id="screenDoctor" class="screen" aria-hidden="true">
+        <div class="screen-header">
+          <h2 class="screen-title">🩺 Доктор</h2>
+          <div class="screen-header__actions">
+            <button id="btnPullEvidence" class="btn btn--ghost btn--compact" title="Загрузить логи и состояние проекта из GitHub">Подтянуть улики из GitHub 📥</button>
+            <button id="btnPassRecipe" class="btn btn--ghost btn--compact" title="Передать найденный рецепт Технику">Передать рецепт Технику 📤</button>
+          </div>
+        </div>
+
+        <div id="doctorFeed" class="chat-feed doctor-feed" aria-live="polite">
+          <div class="msg msg--ai">
+            <div class="msg__meta">Доктор</div>
+            <p>Опишите проблему: ошибку, стек-трейс или что именно сломалось. Я соберу улики, поставлю диагноз и подготовлю рецепт лечения для Техника.</p>
+          </div>
+        </div>
+
+        <div id="doctorStatus" class="exec-status" hidden>
+          <span class="exec-status__icon">🔬</span>
+          <span id="doctorStatusText" class="exec-status__text">Диагностика...</span>
+        </div>
+
+        <div class="doctor-input-row">
+          <textarea id="doctorInput" class="message-input" rows="1" placeholder="Опишите симптомы или вставьте ошибку..."></textarea>
+          <button id="btnDoctorSend" class="btn btn--primary btn--compact">Отправить</button>
+        </div>
+      </section>
+
+      <!-- ============ ВКЛАДКА: ФАЙЛЫ ============ -->
+      <section id="screenFiles" class="screen" aria-hidden="true">
+        <div class="screen-header">
+          <h2 class="screen-title">📁 Файлы</h2>
+          <div class="screen-header__actions">
+            <button id="btnRefreshFiles" class="icon-btn" aria-label="Обновить список файлов">⟳</button>
+            <button id="btnNewFile" class="btn btn--ghost btn--compact">+ Файл</button>
+          </div>
+        </div>
+
+        <div class="files-controls v-form">
+          <input id="fileSearch" class="text-input" type="search" placeholder="Поиск по файлам...">
+          <div id="filesBreadcrumb" class="files-breadcrumb" aria-label="Текущая папка">/ (корень проекта)</div>
+        </div>
+
+        <div id="filesList" class="files-list" aria-live="polite"></div>
+        <div id="filesPreview" class="files-preview" hidden></div>
+      </section>
+
+      <!-- ============ ВКЛАДКА: КЛЮЧИ ============ -->
+      <section id="screenKeys" class="screen" aria-hidden="true">
+        <div class="screen-header">
+          <h2 class="screen-title">🔑 Ключи</h2>
+        </div>
+
+        <div class="screen-scroll">
+          <form id="keyForm" class="v-form" autocomplete="off">
+            <label for="keyProvider">Провайдер</label>
+            <select id="keyProvider" class="select-input">
+              <option value="openai">OpenAI</option>
+              <option value="anthropic">Anthropic</option>
+              <option value="google">Google AI</option>
+              <option value="github">GitHub</option>
+              <option value="custom">Другой / локальный</option>
+            </select>
+
+            <label for="keyName">Название ключа</label>
+            <input id="keyName" class="text-input" placeholder="Например: рабочий OpenAI">
+
+            <label for="keyValue">Секретный ключ</label>
+            <input id="keyValue" class="text-input" type="password" placeholder="sk-...">
+
+            <button id="btnAddKey" class="btn btn--primary" type="submit">💾 Сохранить ключ</button>
+          </form>
+
+          <div id="keysList" class="keys-list" aria-live="polite"></div>
+        </div>
+      </section>
+
+      <!-- ============ ВКЛАДКА: ПРОЕКТЫ ============ -->
+      <section id="screenProjects" class="screen" aria-hidden="true">
+        <div class="screen-header">
+          <h2 class="screen-title">🗂 Проекты</h2>
+          <button id="btnNewProject" class="btn btn--ghost btn--compact">+ Проект</button>
+        </div>
+
+        <div class="screen-scroll">
+          <form id="projectForm" class="v-form" hidden autocomplete="off">
+            <label for="projectName">Название проекта</label>
+            <input id="projectName" class="text-input" placeholder="my-forge-app">
+
+            <label for="projectRepo">Репозиторий GitHub (owner/repo)</label>
+            <input id="projectRepo" class="text-input" placeholder="username/my-forge-app">
+
+            <label for="projectBranch">Ветка по умолчанию</label>
+            <input id="projectBranch" class="text-input" value="main">
+
+            <button id="btnCreateProject" class="btn btn--primary" type="submit">✅ Создать проект</button>
+          </form>
+
+          <div id="projectsList" class="projects-list" aria-live="polite"></div>
+        </div>
+      </section>
+
+    </main>
+
+    <!-- Нижняя панель навигации (5 вкладок) -->
+    <nav id="bottomNav" class="bottom-nav" aria-label="Основная навигация">
+      <button id="tabChat" class="nav-tab nav-tab--active" data-screen="chat" aria-current="page">
+        <span class="nav-tab__icon">💬</span><span class="nav-tab__label">Чат</span>
+      </button>
+      <button id="tabDoctor" class="nav-tab" data-screen="doctor">
+        <span class="nav-tab__icon">🩺</span><span class="nav-tab__label">Доктор</span>
+      </button>
+      <button id="tabFiles" class="nav-tab" data-screen="files">
+        <span class="nav-tab__icon">📁</span><span class="nav-tab__label">Файлы</span>
+      </button>
+      <button id="tabKeys" class="nav-tab" data-screen="keys">
+        <span class="nav-tab__icon">🔑</span><span class="nav-tab__label">Ключи</span>
+      </button>
+      <button id="tabProjects" class="nav-tab" data-screen="projects">
+        <span class="nav-tab__icon">🗂</span><span class="nav-tab__label">Проекты</span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- Выдвижное меню (Drawer) -->
+  <div id="drawerOverlay" class="drawer-overlay" hidden></div>
+  <aside id="drawer" class="drawer" aria-hidden="true" aria-label="Боковое меню">
+    <header class="drawer__header">
+      <span class="drawer__title">☰ ForgeCore</span>
+      <button id="btnDrawerClose" class="icon-btn" aria-label="Закрыть меню">×</button>
+    </header>
+
+    <nav id="drawerBody" class="drawer__body">
+      <button class="drawer__item" data-action="projects">🗂 Проекты</button>
+      <button class="drawer__item" data-action="files">📁 Файлы</button>
+      <button class="drawer__item" data-action="keys">🔑 Ключи</button>
+      <button class="drawer__item" data-action="doctor">🩺 Доктор</button>
+      <div class="drawer__divider"></div>
+      <button class="drawer__item" data-action="memory-arch">📐 ARCHITECTURE.md</button>
+      <button class="drawer__item" data-action="memory-devlog">📘 DEVLOG.md</button>
+      <button class="drawer__item" data-action="console">🎛 Пульт ИИ</button>
+      <button class="drawer__item" data-action="github">🌐 GitHub Pages</button>
+      <div class="drawer__divider"></div>
+      <button class="drawer__item" data-action="about">ℹ️ О ForgeCore</button>
+    </nav>
+
+    <footer class="drawer__footer">
+      <span id="drawerVersion" class="drawer__version">ForgeCore v1.0.0</span>
+    </footer>
+  </aside>
+
+  <!-- Мастер старта: полноэкранное модальное окно -->
+  <div id="wizardModal" class="modal modal--fullscreen" hidden role="dialog" aria-modal="true" aria-labelledby="wizardTitle">
+    <div class="modal__card modal__card--fullscreen">
+      <header class="modal__header">
+        <h2 id="wizardTitle" class="modal__title">🚀 Мастер старта</h2>
+        <button id="btnWizardClose" class="icon-btn" aria-label="Закрыть мастера">×</button>
+      </header>
+
+      <div id="wizardBody" class="modal__body wizard-body">
+
+        <!-- Шаг 1: параметры проекта -->
+        <section id="wizardStep1" class="wizard-step wizard-step--active" data-step="1">
+          <h3 class="wizard-step__title">Шаг 1. Параметры проекта</h3>
+          <p class="wizard-step__hint">Задайте имя и описание — они попадут в память ARCHITECTURE.md.</p>
+          <div class="v-form">
+            <label for="wizardProjectName">Имя проекта</label>
+            <input id="wizardProjectName" class="text-input" placeholder="my-forge-app" autocomplete="off">
+            <label for="wizardProjectDesc">Описание</label>
+            <textarea id="wizardProjectDesc" class="text-input" rows="2" placeholder="Коротко: что делаем и зачем?"></textarea>
+          </div>
+        </section>
+
+        <!-- Шаг 2: шаблон -->
+        <section id="wizardStep2" class="wizard-step" data-step="2">
+          <h3 class="wizard-step__title">Шаг 2. Шаблон старта</h3>
+          <p class="wizard-step__hint">Выберите заготовку — Техник соберёт каркас проекта.</p>
+          <div class="v-form">
+            <label class="choice-card">
+              <input type="radio" name="wizardTemplate" value="empty" checked>
+              <span class="choice-card__body">
+                <span class="choice-card__title">📄 Пустой проект</span>
+                <span class="choice-card__desc">Только README и базовая структура</span>
+              </span>
+            </label>
+            <label class="choice-card">
+              <input type="radio" name="wizardTemplate" value="web">
+              <span class="choice-card__body">
+                <span class="choice-card__title">🌐 Веб-приложение</span>
+                <span class="choice-card__desc">HTML5 + CSS3 + Vanilla JS ES6+</span>
+              </span>
+            </label>
+            <label class="choice-card">
+              <input type="radio" name="wizardTemplate" value="bot">
+              <span class="choice-card__body">
+                <span class="choice-card__title">🤖 Telegram-бот</span>
+                <span class="choice-card__desc">Node.js + long polling</span>
+              </span>
+            </label>
+            <label class="choice-card">
+              <input type="radio" name="wizardTemplate" value="api">
+              <span class="choice-card__body">
+                <span class="choice-card__title">🔌 API-сервер</span>
+                <span class="choice-card__desc">REST на Express</span>
+              </span>
+            </label>
+          </div>
+        </section>
+
+        <!-- Шаг 3: GitHub -->
+        <section id="wizardStep3" class="wizard-step" data-step="3">
+          <h3 class="wizard-step__title">Шаг 3. GitHub (опционально)</h3>
+          <p class="wizard-step__hint">Подключите репозиторий — изменения будут коммититься автоматически.</p>
+          <div class="v-form">
+            <label for="wizardRepo">Репозиторий (owner/repo)</label>
+            <input id="wizardRepo" class="text-input" placeholder="username/my-forge-app" autocomplete="off">
+            <label for="wizardBranch">Ветка</label>
+            <input id="wizardBranch" class="text-input" value="main" autocomplete="off">
+            <label for="wizardToken">Токен GitHub</label>
+            <input id="wizardToken" class="text-input" type="password" placeholder="ghp_...">
+            <button id="btnWizardSkipGithub" type="button" class="btn btn--ghost btn--compact">Пропустить шаг</button>
+          </div>
+        </section>
+
+        <!-- Шаг 4: проверка и запуск -->
+        <section id="wizardStep4" class="wizard-step" data-step="4">
+          <h3 class="wizard-step__title">Шаг 4. Проверка</h3>
+          <p class="wizard-step__hint">Всё готово к запуску. Проверьте карточку проекта.</p>
+          <div id="wizardSummary" class="wizard-summary">
+            <div class="preview-card">
+              <span id="wizardSummaryName" class="preview-card__title">—</span>
+              <span id="wizardSummaryMeta" class="preview-card__meta">шаблон: пустой проект</span>
+              <span id="wizardSummaryRepo" class="preview-card__meta">репозиторий: не подключён</span>
+            </div>
+          </div>
+          <button id="btnWizardFinish" class="btn btn--primary">🚀 Создать проект</button>
+        </section>
+
+      </div>
+
+      <footer class="modal__footer">
+        <button id="btnWizardBack" class="btn btn--ghost btn--compact">← Назад</button>
+        <span id="wizardStepIndicator" class="wizard-step-indicator">Шаг 1 из 4</span>
+        <button id="btnWizardNext" class="btn btn--primary btn--compact">Далее →</button>
+      </footer>
+    </div>
+  </div>
+
+  <!-- Пульт ИИ (настройки модели) -->
+  <div id="consoleModal" class="modal" hidden role="dialog" aria-modal="true" aria-labelledby="consoleTitle">
+    <div class="modal__card">
+      <header class="modal__header">
+        <h2 id="consoleTitle" class="modal__title">🎛 Пульт ИИ</h2>
+        <button id="btnConsoleClose" class="icon-btn" aria-label="Закрыть пульт">×</button>
+      </header>
+
+      <div class="modal__body">
+        <div class="v-form">
+          <label for="consoleModel">Модель</label>
+          <select id="consoleModel" class="select-input">
+            <option value="gpt-4o-mini">gpt-4o-mini</option>
+            <option value="gpt-4o">gpt-4o</option>
+            <option value="claude-sonnet">claude-sonnet</option>
+            <option value="deepseek-chat">deepseek-chat</option>
+            <option value="local">Локальная (Ollama)</option>
+          </select>
+
+          <div class="slider-row">
+            <div class="slider-row__head">
+              <label for="sliderTemperature">Температра</label>
+              <output id="temperatureValue" for="sliderTemperature">0.70</output>
+            </div>
+            <input type="range" id="sliderTemperature" class="ai-slider" min="0" max="2" step="0.05" value="0.7">
+          </div>
+
+          <div class="slider-row">
+            <div class="slider-row__head">
+              <label for="sliderTopP">Top-p</label>
+              <output id="topPValue" for="sliderTopP">1.00</output>
+            </div>
+            <input type="range" id="sliderTopP" class="ai-slider" min="0" max="1" step="0.05" value="1">
+          </div>
+
+          <div class="slider-row">
+            <div class="slider-row__head">
+              <label for="sliderMaxTokens">Макс. токенов ответа</label>
+              <output id="maxTokensValue" for="sliderMaxTokens">2048</output>
+            </div>
+            <input type="range" id="sliderMaxTokens" class="ai-slider" min="256" max="8192" step="256" value="2048">
+          </div>
+
+          <div class="slider-row">
+            <div class="slider-row__head">
+              <label for="sliderContext">Контекст (сообщений)</label>
+              <output id="contextValue" for="sliderContext">24</output>
+            </div>
+            <input type="range" id="sliderContext" class="ai-slider" min="2" max="100" step="2" value="24">
+          </div>
+
+          <details id="consolePromptSpoiler" class="code-spoiler">
+            <summary>Системный промпт ForgeCore</summary>
+            <pre><code id="consolePromptPreview">Ты — автономная студия разработки ForgeCore.
+Работай строго по шагам, объясняй решения кратко,
+пиши код полностью, без сокращений и заглушек.</code></pre>
+          </details>
+        </div>
+      </div>
+
+      <footer class="modal__footer">
+        <button id="btnConsoleReset" class="btn btn--ghost btn--compact">Сбросить</button>
+        <button id="btnConsoleSave" class="btn btn--primary btn--compact">Сохранить</button>
+      </footer>
+    </div>
+  </div>
+
+  <!-- Единственная точка входа -->
+  <script type="module" src="app.js"></script>
+</body>
+</html>
