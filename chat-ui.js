@@ -1,11 +1,13 @@
 /* ============================================================
-   ForgeCore — chat-ui.js (FIX 2): умный интерфейс основных чатов.
-   Гарантии: пузырь ответа никогда не пустой (сводка + карточка
-   файлов с кнопкой «🚀 Запушить в GitHub (N файлов)» внутри пузыря
-   Техника); мгновенный «Стоп» через счётчик поколений requestGen;
-   отправка только по кнопке «Отправить» (или Ctrl+Enter) — Enter
-   всегда делает перенос строки; трекинг visualViewport для экранной
-   клавиатуры Android (высота, скрытие навигации, автопрокрутка).
+   ForgeCore — chat-ui.js (FIX 3): умный интерфейс основных чатов.
+   Пузырь ответа никогда не пустой; карточка файлов с кнопкой
+   «🚀 Запушить в GitHub (N файлов)» внутри пузыря Техника; мгновенный
+   «Стоп» через счётчик поколений requestGen; отправка только по кнопке
+   (или Ctrl+Enter), Enter — перенос строки; visualViewport для экранной
+   клавиатуры Android.
+   FIX 3: под каждым ответом ассистента — кнопка «🔄 Повторить»:
+   удаляет ответ из ветки в IndexedDB и заново запускает генерацию
+   по предыдущему запросу с текущими настройками и выбранным тарифом.
    ============================================================ */
 
 import { copyToClipboard } from './net.js';
@@ -143,10 +145,7 @@ function applyViewportState() {
 }
 
 function setupViewportTracking() {
-  if (byId('forgeViewportBound')) {
-    const marker = document.createElement('meta');
-    return;
-  }
+  if (document.getElementById('forgeViewportBound')) return;
   const marker = document.createElement('meta');
   marker.id = 'forgeViewportBound';
   marker.name = 'forge-viewport';
@@ -401,6 +400,13 @@ function actionButtonsRow(msg) {
     });
     row.appendChild(editBtn);
   }
+  if (msg.role === 'assistant') {
+    const retryBtn = el('button', { class: 'btn btn--ghost btn--compact', type: 'button', text: '🔄 Повторить' });
+    retryBtn.addEventListener('click', function () {
+      retryAssistantMessage(msg.ts).catch(showError);
+    });
+    row.appendChild(retryBtn);
+  }
   return row;
 }
 
@@ -411,8 +417,7 @@ function renderFilesCard(msg, files) {
 
   for (const file of files) {
     const lines = countCodeLines(file.code || '');
-    const spoiler = codeSpoiler(file.path + ' • ' + lines + ' строк', file.code || '');
-    card.appendChild(spoiler);
+    card.appendChild(codeSpoiler(file.path + ' • ' + lines + ' строк', file.code || ''));
   }
 
   const commitState = state.commits[ts];
@@ -650,7 +655,7 @@ async function updateArchitectureTree() {
   }
 }
 
-// ===================== ЕДИНЫЙ ПАЙПЛАЙН ОТПРАВКИ =====================
+// ===================== ЕДИНЫЙ ПАЙПЛАЙН ГЕНЕРАЦИИ =====================
 
 function safeRoleParams(role) {
   const defaults = { maxTokens: 2048, contextMessages: 6 };
@@ -699,6 +704,87 @@ function stopGeneration() {
   if (bar) bar.hidden = true;
   setSendLabel('Отправить');
   toast('Генерация остановлена');
+}
+
+/**
+ * Ядро генерации: по готовой ветке и тексту запроса выполняет обращение
+ * к ai.js, сохраняет ответ в IndexedDB и рендерит его. Используется и при
+ * обычной отправке, и при «🔄 Повторить».
+ */
+async function runGeneration(branchId, role, userText, attached) {
+  state.busy = true;
+  const gen = ++state.requestGen;
+  setSendLabel('Стоп');
+  const ctrl = startStatus(['Читаю карту проекта...', 'Выполняю запрос...', 'Разбираю файлы...']);
+
+  try {
+    const memory = await loadMemory(false);
+    const params = safeRoleParams(role);
+    const opts = { archText: memory.arch, devlogText: memory.devlog };
+    if (role === 'technician') {
+      opts.files = await gatherTechnicianFiles(userText, memory, attached || []);
+    }
+
+    const fresh = await sessions.getBranch(branchId);
+    const history = fresh && Array.isArray(fresh.messages) ? fresh.messages : [];
+    const windowMsgs = buildSlidingWindow(history, params.contextMessages);
+    const messages = [{ role: 'system', content: buildSystemPrompt(role, opts) }].concat(windowMsgs);
+
+    ctrl.next();
+    const res = await chatCompletion(role, messages, { maxTokens: params.maxTokens });
+
+    // Поздний ответ после «Стоп» или новой отправки — молча игнорируем
+    if (gen !== state.requestGen) return;
+
+    ctrl.next();
+    const files = parseFilesFromResponse(res.text).map(function (f) {
+      return { path: f.path, language: f.language, code: f.code };
+    });
+    const summary = stripFencedCode(res.text).trim();
+    const aiMsg = {
+      role: 'assistant',
+      room: role,
+      content: res.text,
+      rawText: res.text,
+      summary: summary,
+      files: files,
+      ts: Date.now()
+    };
+    await sessions.addMessage(branchId, aiMsg);
+    try {
+      await recordFromUsage(res.usage, { role: role, projectId: state.project ? state.project.id : null });
+    } catch (err) {
+      /* учёт расходов опционален */
+    }
+    await renderFeed();
+    updateExpensesDisplay();
+  } catch (err) {
+    if (gen !== state.requestGen) return; // сбой устаревшего запроса не показываем
+    const errorText = '⚠ Ошибка: ' + ((err && err.message) || err);
+    const errMsg = {
+      role: 'assistant',
+      room: role,
+      content: errorText,
+      rawText: errorText,
+      summary: errorText,
+      files: [],
+      ts: Date.now()
+    };
+    try {
+      await sessions.addMessage(branchId, errMsg);
+    } catch (e2) {
+      showError(e2);
+    }
+    await renderFeed();
+    showError(err);
+  } finally {
+    if (gen === state.requestGen) {
+      ctrl.stop();
+      state.activeCtrl = null;
+      state.busy = false;
+      setSendLabel('Отправить');
+    }
+  }
 }
 
 export async function handleSendCurrentMessage() {
@@ -758,79 +844,80 @@ export async function handleSendCurrentMessage() {
   await renderFeed();
   updateForecast();
 
-  // 2) Живая плашка статуса с таймером; фиксируем поколение запроса
-  state.busy = true;
-  const gen = ++state.requestGen;
-  setSendLabel('Стоп');
-  const ctrl = startStatus(['Читаю карту проекта...', 'Выполняю запрос...', 'Разбираю файлы...']);
+  // 2) Генерация ответа (единый пайплайн)
+  await runGeneration(branch.id, role, text, attached);
+}
 
+/**
+ * «🔄 Повторить»: удаляет выбранный ответ ассистента из ветки в IndexedDB,
+ * берёт предыдущее сообщение пользователя и заново запускает генерацию
+ * с текущими настройками и выбранным тарифом.
+ */
+export async function retryAssistantMessage(ts) {
+  if (!state.project) {
+    toast('Сначала выберите или создайте проект', 'error');
+    return;
+  }
+  if (state.busy) {
+    toast('Дождитесь завершения текущего запроса');
+    return;
+  }
+  const role = currentRole();
+  const sessionId = state.activeSessionId[role];
+  if (!sessionId) {
+    toast('Ветка не открыта');
+    return;
+  }
+  let branch = null;
   try {
-    const memory = await loadMemory(false);
-    const params = safeRoleParams(role);
-    const opts = { archText: memory.arch, devlogText: memory.devlog };
-    if (role === 'technician') {
-      opts.files = await gatherTechnicianFiles(text, memory, attached);
-    }
-
-    const fresh = await sessions.getBranch(branch.id);
-    const history = fresh && Array.isArray(fresh.messages) ? fresh.messages : [];
-    const windowMsgs = buildSlidingWindow(history, params.contextMessages);
-    const messages = [{ role: 'system', content: buildSystemPrompt(role, opts) }].concat(windowMsgs);
-
-    ctrl.next();
-    const res = await chatCompletion(role, messages, { maxTokens: params.maxTokens });
-
-    // Поздний ответ после «Стоп» или новой отправки — молча игнорируем
-    if (gen !== state.requestGen) return;
-
-    ctrl.next();
-    const files = parseFilesFromResponse(res.text).map(function (f) {
-      return { path: f.path, language: f.language, code: f.code };
-    });
-    const summary = stripFencedCode(res.text).trim();
-    const aiMsg = {
-      role: 'assistant',
-      room: role,
-      content: res.text,
-      rawText: res.text,
-      summary: summary,
-      files: files,
-      ts: Date.now()
-    };
-    await sessions.addMessage(branch.id, aiMsg);
-    try {
-      await recordFromUsage(res.usage, { role: role, projectId: state.project.id });
-    } catch (err) {
-      /* учёт расходов опционален */
-    }
-    await renderFeed();
-    updateExpensesDisplay();
+    branch = await sessions.getBranch(sessionId);
   } catch (err) {
-    if (gen !== state.requestGen) return; // сбой устаревшего запроса не показываем
-    const errMsg = {
-      role: 'assistant',
-      room: role,
-      content: '⚠ Ошибка: ' + ((err && err.message) || err),
-      rawText: '⚠ Ошибка: ' + ((err && err.message) || err),
-      summary: '⚠ Ошибка: ' + ((err && err.message) || err),
-      files: [],
-      ts: Date.now()
-    };
-    try {
-      await sessions.addMessage(branch.id, errMsg);
-    } catch (e2) {
-      showError(e2);
-    }
-    await renderFeed();
     showError(err);
-  } finally {
-    if (gen === state.requestGen) {
-      ctrl.stop();
-      state.activeCtrl = null;
-      state.busy = false;
-      setSendLabel('Отправить');
+    return;
+  }
+  if (!branch || !Array.isArray(branch.messages)) {
+    toast('Ветка пуста');
+    return;
+  }
+  const idx = branch.messages.findIndex(function (m) {
+    return m && m.ts === ts && m.role === 'assistant';
+  });
+  if (idx === -1) {
+    toast('Ответ не найден — возможно, ветка изменилась');
+    return;
+  }
+  let userIdx = -1;
+  for (let i = idx - 1; i >= 0; i -= 1) {
+    if (branch.messages[i] && branch.messages[i].role === 'user') {
+      userIdx = i;
+      break;
     }
   }
+  if (userIdx === -1) {
+    toast('Нет запроса пользователя для повторения');
+    return;
+  }
+  const userText = String(branch.messages[userIdx].content || '');
+
+  // Удаляем ответ ассистента: пересобираем ветку без него (clear + повторное добавление)
+  const kept = branch.messages.filter(function (m, i) { return i !== idx; });
+  try {
+    await sessions.clearBranch(sessionId);
+    for (const m of kept) {
+      await sessions.addMessage(sessionId, m);
+    }
+  } catch (err) {
+    toast('Не удалось обновить ветку: ' + (err.message || err), 'error');
+    showError(err);
+    return;
+  }
+  delete state.commits[ts];
+  delete state.pendingDiff[ts];
+  await renderFeed();
+  toast('Повторяю запрос с текущими настройками…');
+
+  // Повторная генерация по тому же запросу пользователя
+  await runGeneration(sessionId, role, userText, []);
 }
 
 // ===================== ФАЙЛЫ: + ФАЙЛЫ =====================
