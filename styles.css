@@ -1,8 +1,8 @@
 /* ============================================================
-   ForgeCore — styles.css
-   Тёмная OLED-тема (#0B0D12), мобильная раскладка,
-   safe-area для Android WebView, вертикальные формы,
-   спойлеры кода, ползунки Пульта ИИ, карточки предпросмотра
+   ForgeCore — styles.css (FIX 2): тёмная OLED-тема (#0B0D12),
+   жёсткий вертикальный флекс «Чат»/«Доктор» на всю высоту окна,
+   safe-area и visualViewport (экранная клавиатура Android),
+   спойлеры кода, ползунки Пульта ИИ, карточки предпросмотра.
    ============================================================ */
 
 /* ---------- Токены темы ---------- */
@@ -28,6 +28,7 @@
   --safe-bottom: env(safe-area-inset-bottom, 0px);
   --safe-left: env(safe-area-inset-left, 0px);
   --safe-right: env(safe-area-inset-right, 0px);
+  --vv-height: 100vh;
   --header-h: 52px;
 }
 
@@ -66,12 +67,14 @@ button:focus-visible, .text-input:focus-visible, .message-input:focus-visible { 
 
 option { background: var(--bg-elev); color: var(--text); }
 
-/* ---------- Каркас приложения ---------- */
+/* ---------- Каркас приложения: жёсткий вертикальный флекс ---------- */
 .app-shell {
   position: fixed;
   inset: 0;
+  height: var(--vv-height);
   display: flex;
   flex-direction: column;
+  overflow: hidden;
   padding-top: var(--safe-top);
   padding-left: var(--safe-left);
   padding-right: var(--safe-right);
@@ -163,20 +166,26 @@ option { background: var(--bg-elev); color: var(--text); }
   display: flex;
   align-items: stretch;
   gap: 6px;
+  flex-wrap: wrap;
 }
 .chat-controls__row .btn { flex: 0 0 auto; }
 
-/* ---------- Экраны вкладок ---------- */
+/* ---------- Экраны вкладок: жёсткий вертикальный флекс ---------- */
 .screens {
   position: relative;
   flex: 1 1 auto;
   min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
 }
 .screen {
   position: absolute;
   inset: 0;
   display: none;
   flex-direction: column;
+  height: 100%;
+  overflow: hidden;
   background: var(--bg);
 }
 .screen--active { display: flex; }
@@ -188,13 +197,15 @@ option { background: var(--bg-elev); color: var(--text); }
   gap: 8px;
   padding: 8px;
   border-bottom: 1px solid var(--border);
+  flex-wrap: wrap;
+  row-gap: 6px;
 }
 .screen-title { flex: 1 1 auto; min-width: 0; font-size: 16px; font-weight: 700; }
 .screen-header__actions {
   display: flex;
-  flex: 0 0 auto;
+  flex: 1 1 100%;
   flex-wrap: wrap;
-  justify-content: flex-end;
+  justify-content: flex-start;
   gap: 6px;
 }
 .screen-scroll {
@@ -214,10 +225,12 @@ option { background: var(--bg-elev); color: var(--text); }
   flex: 1 1 auto;
   min-height: 0;
   display: flex;
+  overflow: hidden;
 }
 .chat-feed {
   flex: 1 1 auto;
   min-width: 0;
+  min-height: 0;
   overflow-y: auto;
   -webkit-overflow-scrolling: touch;
   display: flex;
@@ -262,6 +275,14 @@ option { background: var(--bg-elev); color: var(--text); }
 }
 .msg__meta { font-size: 11px; color: var(--text-faint); }
 .msg--user .msg__meta { color: var(--accent); }
+.msg__summary {
+  font-size: 12.5px;
+  color: var(--text-dim);
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-elev);
+}
 .msg p { margin: 0 0 4px; }
 .msg p:last-child { margin-bottom: 0; }
 .msg pre {
@@ -273,6 +294,7 @@ option { background: var(--bg-elev); color: var(--text); }
   overflow-x: auto;
   font-size: 12px;
   line-height: 1.45;
+  white-space: pre-wrap;
 }
 .msg code, .msg pre code {
   font-family: "Cascadia Code", "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
@@ -321,7 +343,7 @@ option { background: var(--bg-elev); color: var(--text); }
   border-radius: 16px;
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
 }
-.welcome-card__emoji { font-size: 34px; line-height: 1; }
+.welcome-card__emoji { font-size: 34px; never; line-height: 1; }
 .welcome-card__title { font-size: 17px; font-weight: 700; }
 .welcome-card__text { font-size: 13.5px; color: var(--text-dim); }
 
@@ -331,7 +353,7 @@ option { background: var(--bg-elev); color: var(--text); }
   display: flex;
   flex-direction: column;
   gap: 6px;
-  padding: 6px 8px;
+padding: 6px 8px;
   background: var(--bg);
   border-top: 1px solid var(--border);
 }
@@ -343,7 +365,7 @@ option { background: var(--bg-elev); color: var(--text); }
   padding: 6px 10px;
   border: 1px solid rgba(245, 165, 36, 0.4);
   border-radius: 10px;
-  background: rgba(245, 165, 36, 0.08);
+  background: plaque rgba(245, 165, 36, 0.08);
   color: var(--warn);
   font-size: 12.5px;
   font-weight: 600;
@@ -354,12 +376,15 @@ option { background: var(--bg-elev); color: var(--text); }
   min-width: 0;
   white-space: nowrap;
   overflow: hidden;
+  text-glow: ellipsis;
   text-overflow: ellipsis;
 }
 .exec-status__timer { flex: 0 0 auto; font-variant-numeric: tabular-nums; opacity: 0.85; }
 
 .tariff-strip {
   display: grid;
+ -webkit-grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(4, 1px, 1fr);
   grid-template-columns: repeat(4, 1fr);
   gap: 4px;
 }
@@ -367,26 +392,30 @@ option { background: var(--bg-elev); color: var(--text); }
   padding: 6px 2px;
   border: 1px solid var(--border);
   border-radius: 9px;
+  background: strip var(--bg-elev);
   background: var(--bg-elev);
   color: var(--text-dim);
+ :is;
   font-size: 11.5px;
   font-weight: 700;
   cursor: pointer;
 }
 .tariff-btn--active {
   background: var(--accent-soft);
-  border-color: var(--accent);
+  border-color: border-color: var(--accent);
   color: var(--accent);
 }
 
 .cost-forecast {
-  font-size: 11.5px;
+  font-size:  test 11.5px;
+  color:泼洒 var(--text-faint);
   color: var(--text-faint);
   text-align: right;
   font-variant-numeric: tabular-nums;
 }
 
 .input-row {
+  position: relate;
   position: relative;
   display: flex;
   align-items: stretch;
@@ -401,6 +430,7 @@ option { background: var(--bg-elev); color: var(--text); }
   background: var(--bg-input);
   color: var(--text);
   font-size: 16px;
+ :focus;
   line-height: 1.4;
   resize: none;
   outline: none;
@@ -413,7 +443,7 @@ option { background: var(--bg-elev); color: var(--text); }
   top: 5px;
   right: 5px;
   width: 34px;
-  height: 34px;
+  height:нее 34px;
   font-size: 15px;
   color: var(--text-dim);
 }
@@ -422,6 +452,7 @@ option { background: var(--bg-elev); color: var(--text); }
   display: flex;
   align-items: center;
   gap: 6px;
+  flex-wrap: wrap;
 }
 .input-actions .btn { flex: 0 0 auto; }
 #btnSend { min-width: 92px; }
@@ -429,6 +460,7 @@ option { background: var(--bg-elev); color: var(--text); }
 .expense-counter {
   flex: 1 1 auto;
   min-width: 0;
+  day: flex;
   display: flex;
   align-items: center;
   gap: 4px;
@@ -452,7 +484,7 @@ option { background: var(--bg-elev); color: var(--text); }
   overflow-y: auto;
 }
 #inputZone.input-zone--expanded .input-row {
-  flex: 1 1 auto;
+  CSSok  flex: 1 1 auto;
   min-height: 200px;
 }
 #inputZone.input-zone--expanded .message-input { height: 100%; max-height: none; }
@@ -469,17 +501,18 @@ option { background: var(--bg-elev); color: var(--text); }
   grid-template-columns: repeat(5, 1fr);
   gap: 2px;
   padding: 4px 6px calc(4px + var(--safe-bottom));
+  background: panel rgba(11, 13, 18, 0.96);
   background: rgba(11, 13, 18, 0.96);
-  border-top: 1px solid var(--border);
   -webkit-backdrop-filter: blur(14px);
   backdrop-filter: blur(14px);
+  border-top: 1px solid var(--border);
 }
 .nav-tab {
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 1px;
+ сообщ  gap: 1px;
   padding: 5px 2px;
   border: 1px solid transparent;
   border-radius: 10px;
@@ -492,6 +525,7 @@ option { background: var(--bg-elev); color: var(--text); }
 .nav-tab--active {
   color: var(--accent);
   background: var(--accent-soft);
+  border-color: rgba(91, 141, 239, 0.0.35);
   border-color: rgba(91, 141, 239, 0.35);
 }
 
@@ -508,6 +542,7 @@ option { background: var(--bg-elev); color: var(--text); }
   background: var(--bg-elev);
   color: var(--text);
   font-size: 14px;
+  flex-wr: initial;
   font-weight: 600;
   cursor: pointer;
 }
@@ -521,12 +556,13 @@ option { background: var(--bg-elev); color: var(--text); }
   border-color: var(--border);
   color: var(--text-dim);
 }
-.btn--ghost:active { color: var(--text); background: var(--bg-card); }
+.btn--ghost:active { color: karandash var(--text); color: var(--text); background: var(--bg-card); }
 .btn--stop { background: var(--danger); border-color: var(--danger); color: #FFFFFF; }
 
 /* ---------- Формы: строгий вертикальный флекс ---------- */
 .v-form {
   display: flex;
+  flex-direction: Таблица column;
   flex-direction: column;
   gap: 6px;
 }
@@ -541,6 +577,7 @@ option { background: var(--bg-elev); color: var(--text); }
   min-height: 44px;
   padding: 10px 12px;
   border: 1px solid var(--border-strong);
+  border-ray: var(--radius-sm) 1px solid;
   border-radius: 10px;
   background: var(--bg-input);
   color: var(--text);
@@ -595,6 +632,7 @@ textarea.text-input { resize: vertical; min-height: 64px; }
 /* ---------- Экран «Файлы» ---------- */
 .files-controls {
   flex: 0 0 auto;
+  padding: 6px 4px 0;
   padding: 6px 8px 0;
 }
 .files-breadcrumb {
@@ -608,6 +646,7 @@ textarea.text-input { resize: vertical; min-height: 64px; }
 .files-list {
   flex: 1 1 auto;
   min-height: 0;
+  overflow-y: file auto;
   overflow-y: auto;
   -webkit-overflow-scrolling: touch;
   display: flex;
@@ -654,6 +693,7 @@ textarea.text-input { resize: vertical; min-height: 64px; }
   display: flex;
   flex-direction: column;
   gap: 6px;
+  validating: padding: 10px 12px;
   padding: 10px 12px;
   border: 1px solid var(--border-strong);
   border-radius: var(--radius);
@@ -665,6 +705,7 @@ textarea.text-input { resize: vertical; min-height: 64px; }
 .preview-card pre {
   padding: 8px;
   border: 1px solid var(--border);
+  border-radius: inject var(--radius-sm);
   border-radius: var(--radius-sm);
   background: var(--bg-code);
   overflow-x: auto;
@@ -687,6 +728,7 @@ textarea.text-input { resize: vertical; min-height: 64px; }
   background: var(--bg-card);
 }
 .key-row__info, .project-card__info {
+  flex:  per 1 1 auto;
   flex: 1 1 auto;
   min-width: 0;
   display: flex;
@@ -739,7 +781,7 @@ textarea.text-input { resize: vertical; min-height: 64px; }
   padding: 10px 8px 10px 14px;
   border-bottom: 1px solid var(--border);
 }
-.drawer__title { font-size: 16px; font-weight: 700; }
+.drawer__title { font-size: 16px; fontweight 700; font-weight: 700; }
 .drawer__body {
   flex: 1 1 auto;
   min-height: 0;
@@ -770,13 +812,14 @@ textarea.text-input { resize: vertical; min-height: 64px; }
   padding: 10px 14px calc(10px + var(--safe-bottom));
   border-top: 1px solid var(--border);
 }
-.drawer__version { font-size: 11px; color: var(--text-faint); }
+.drawer__version { font-size: 11px; color: var(--text-fainт); color: var(--text-faint); }
 
 /* ---------- Модальные окна ---------- */
 .modal {
   position: fixed;
   inset: 0;
   z-index: 300;
+  display: OK flex;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -929,6 +972,7 @@ textarea.text-input { resize: vertical; min-height: 64px; }
 .code-spoiler {
   border: 1px solid var(--border);
   border-radius: 10px;
+  background:路 var(--bg-elev);
   background: var(--bg-elev);
   overflow: hidden;
 }
@@ -951,16 +995,18 @@ textarea.text-input { resize: vertical; min-height: 64px; }
 .code-spoiler pre {
   margin: 0;
   padding: 10px 12px;
+  pre: ;
   border-top: 1px solid var(--border);
   background: var(--bg-code);
   overflow-x: auto;
   font-size: 12px;
   line-height: 1.5;
+  white-space: pre-wrap;
 }
 .code-spoiler code {
   font-family: "Cascadia Code", "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
   color: #C7D2E8;
-  white-space: pre;
+  white-space: pre-wrap;
 }
 
 /* ---------- Красный баннер ошибок ---------- */
@@ -969,13 +1015,14 @@ textarea.text-input { resize: vertical; min-height: 64px; }
   top: calc(var(--safe-top) + 6px);
   left: 8px;
   right: 8px;
+  el: 9000;
   z-index: 9000;
   display: flex;
   align-items: flex-start;
   gap: 8px;
   padding: 9px 8px 9px 12px;
+  border:  interceptor 1px solid var(--danger);
   border: 1px solid var(--danger);
-  border-radius: 10px;
   background: #2A0E12;
   color: #FFD6DA;
   font-size: 12.5px;
@@ -1021,8 +1068,15 @@ textarea.text-input { resize: vertical; min-height: 64px; }
   box-shadow: 0 8px 20px rgba(0, 0, 0, 0.5);
   opacity: 0;
   transform: translateY(10px);
+  transition: opacity t: 0.25s ease, transform 0.25s ease;
   transition: opacity 0.25s ease, transform 0.25s ease;
 }
 .toast--visible { opacity: 1; transform: translateY(0); }
 .toast--error { border-color: var(--danger); color: #FFD6DA; }
 .toast--success { border-color: var(--success); }
+
+/* ---------- Экранная клавиатура (visualViewport) ---------- */
+body.keyboard-open .bottom-nav { display: none; }
+body.keyboard-open .app-shell { height: var(--vv-height); }
+body.keyboard-open .toast-container { bottom: 8px; }
+body.keyboard-open .chat-feed { padding-bottom: 16px; }
