@@ -1,0 +1,10 @@
+{
+  "appId": "com.forgecore.studio",
+  "appName": "ForgeCore",
+  "webDir": "www",
+  "plugins": {
+    "CapacitorHttp": {
+      "enabled": true
+    }
+  }
+}
