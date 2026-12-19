@@ -19,13 +19,7 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '20'
-          
-
-      - name: Setup Java 17 (Temurin)
-        uses: actions/setup-java@v4
-        with:
-          distribution: 'temurin'
-          java-version: '17'
+          cache: 'npm'
 
       - name: Prepare web assets (www)
         shell: bash
@@ -57,13 +51,50 @@ jobs:
           fi
           npx cap sync android
 
-      - name: Build Debug APK
+      - name: Tune Gradle for flaky Maven Central (429)
+        shell: bash
+        run: |
+          set -e
+          cd android
+          {
+            echo ""
+            echo "# ForgeCore: защита от 429 Too Many Requests на Maven Central"
+            echo "systemProp.org.gradle.internal.repository.max.retries=6"
+            echo "systemProp.org.gradle.internal.repository.initial.backoff=3000"
+            echo "systemProp.org.gradle.internal.http.connectionTimeout=120000"
+            echo "systemProp.org.gradle.internal.http.socketTimeout=120000"
+            echo "org.gradle.caching=true"
+          } >> gradle.properties
+          echo "---- gradle.properties (tail) ----"
+          tail -n 8 gradle.properties
+
+      - name: Setup Java 17 (Temurin) with Gradle cache
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+          cache: 'gradle'
+
+      - name: Build Debug APK (retries on 429)
         shell: bash
         run: |
           set -e
           cd android
           chmod +x gradlew
-          ./gradlew assembleDebug
+          for attempt in 1 2 3 4 5; do
+            echo "=== Gradle assembleDebug: попытка ${attempt}/5 ==="
+            if ./gradlew assembleDebug --no-daemon --stacktrace; then
+              echo "=== Сборка успешна ==="
+              exit 0
+            fi
+            if [ "${attempt}" -eq 5 ]; then
+              echo "=== Все 5 попыток исчерпаны ==="
+              exit 1
+            fi
+            echo "Сбой (вероятно, 429 от Maven Central). Уже скачанные зависимости сохранены в кеше — пауза 60с и повтор с того же места."
+            sleep 60
+          done
+          exit 1
 
       - name: Upload Debug APK artifact
         uses: actions/upload-artifact@v4
