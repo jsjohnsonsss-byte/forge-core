@@ -1,11 +1,11 @@
 /* ============================================================
-   ForgeCore — chat-ui.js (FIX): умный интерфейс основных чатов.
-   Отправка через единый рабочий пайплайн ai.js (как во вкладке
-   «Доктор»): проверка проекта/ключа → мгновенная запись в ветку
-   → живой статус с таймером («⏳ Выполняю запрос... 1с») → ответ
-   в ленту с кнопками «Передать ТЗ Технику ➔» и карточкой коммита.
-   Ветки: «+ Новый чат» создаёт ветку в один клик, селектор веток,
-   сжатие истории. Плюс файлы, расходы, прогноз стоимости.
+   ForgeCore — chat-ui.js (FIX 2): умный интерфейс основных чатов.
+   Гарантии: пузырь ответа никогда не пустой (сводка + карточка
+   файлов с кнопкой «🚀 Запушить в GitHub (N файлов)» внутри пузыря
+   Техника); мгновенный «Стоп» через счётчик поколений requestGen;
+   отправка только по кнопке «Отправить» (или Ctrl+Enter) — Enter
+   всегда делает перенос строки; трекинг visualViewport для экранной
+   клавиатуры Android (высота, скрытие навигации, автопрокрутка).
    ============================================================ */
 
 import { copyToClipboard } from './net.js';
@@ -38,8 +38,8 @@ const state = {
   pendingDiff: {},
   busy: false,
   busyCommit: false,
-  abortRequested: false,
-  bound: false
+  requestGen: 0,
+  activeCtrl: null
 };
 
 // ===================== DOM-УТИЛИТЫ =====================
@@ -86,14 +86,6 @@ function toast(message, type) {
   }, 2600);
 }
 
-function safe(fn, label) {
-  try {
-    fn();
-  } catch (err) {
-    showError('[' + label + '] ' + ((err && err.message) || err));
-  }
-}
-
 function currentRole() {
   return ROOM_TO_ROLE[state.activeRoom] || 'direct';
 }
@@ -117,7 +109,7 @@ function startStatus(stages) {
   const timer = setInterval(function () {
     if (timerEl) timerEl.textContent = Math.floor((Date.now() - started) / 1000) + 'с';
   }, 1000);
-  return {
+  const ctrl = {
     next: function (label) {
       index += 1;
       const text = label || stages[index] || stages[stages.length - 1] || 'Работаю...';
@@ -129,6 +121,44 @@ function startStatus(stages) {
       if (bar) bar.hidden = true;
     }
   };
+  state.activeCtrl = ctrl;
+  return ctrl;
+}
+
+// ===================== ТРЕКИНГ ЭКРАННОЙ КЛАВИАТУРЫ (visualViewport) =====================
+
+function applyViewportState() {
+  const vv = window.visualViewport;
+  const fullHeight = window.innerHeight || document.documentElement.clientHeight;
+  const visibleHeight = vv ? vv.height : fullHeight;
+  const keyboardOpen = Boolean(vv) && visibleHeight < fullHeight - 150;
+  document.documentElement.style.setProperty('--vv-height', visibleHeight + 'px');
+  document.body.classList.toggle('keyboard-open', keyboardOpen);
+  if (keyboardOpen) {
+    const feed = byId('chatFeed');
+    if (feed) feed.scrollTop = feed.scrollHeight;
+    const doctorFeed = byId('doctorFeed');
+    if (doctorFeed) doctorFeed.scrollTop = doctorFeed.scrollHeight;
+  }
+}
+
+function setupViewportTracking() {
+  if (byId('forgeViewportBound')) {
+    const marker = document.createElement('meta');
+    return;
+  }
+  const marker = document.createElement('meta');
+  marker.id = 'forgeViewportBound';
+  marker.name = 'forge-viewport';
+  document.head.appendChild(marker);
+  const vv = window.visualViewport;
+  if (vv) {
+    vv.addEventListener('resize', applyViewportState);
+    vv.addEventListener('scroll', applyViewportState);
+  }
+  window.addEventListener('resize', applyViewportState);
+  window.addEventListener('orientationchange', applyViewportState);
+  applyViewportState();
 }
 
 // ===================== КОНТЕКСТ: ПРОЕКТ И ПАМЯТЬ =====================
@@ -276,6 +306,47 @@ async function handleBranchChange() {
   }
 }
 
+// ===================== РЕНДЕР: ТЕКСТ СО СПОЙЛЕРАМИ КОДА =====================
+
+function textBlock(text) {
+  const div = el('div', { class: 'msg__body' });
+  div.style.whiteSpace = 'pre-wrap';
+  div.style.overflowWrap = 'break-word';
+  div.textContent = text;
+  return div;
+}
+
+function codeSpoiler(label, code) {
+  const details = el('details', { class: 'code-spoiler' });
+  details.appendChild(el('summary', { text: label }));
+  const pre = el('pre');
+  pre.appendChild(el('code', { text: code }));
+  details.appendChild(pre);
+  return details;
+}
+
+/** Рендерит текст с блоками кода ```/```` как сворачиваемыми спойлерами; остальной текст — pre-wrap. */
+function renderRichText(container, text) {
+  const source = String(text || '');
+  const re = /(`{3,4})[^\n]*\n([\s\S]*?)\1/g;
+  let lastIndex = 0;
+  let match;
+  re.lastIndex = 0;
+  while ((match = re.exec(source)) !== null) {
+    if (match.index > lastIndex) {
+      container.appendChild(textBlock(source.slice(lastIndex, match.index)));
+    }
+    const firstLineEnd = source.indexOf('\n', match.index);
+    const header = source.slice(match.index, firstLineEnd === -1 ? match.index + match[0].length : firstLineEnd);
+    const label = header.replace(/`{3,4}/, '').trim() || 'Код';
+    container.appendChild(codeSpoiler(label, match[2]));
+    lastIndex = match.index + match[0].length;
+  }
+  if (lastIndex < source.length) {
+    container.appendChild(textBlock(source.slice(lastIndex)));
+  }
+}
+
 // ===================== РЕНДЕР ЛЕНТЫ =====================
 
 export async function renderFeed() {
@@ -333,65 +404,105 @@ function actionButtonsRow(msg) {
   return row;
 }
 
+function renderFilesCard(msg, files) {
+  const ts = msg.ts || 0;
+  const card = el('div', { class: 'preview-card' });
+  card.appendChild(el('div', { class: 'msg__summary', text: '📦 Файлов в ответе: ' + files.length }));
+
+  for (const file of files) {
+    const lines = countCodeLines(file.code || '');
+    const spoiler = codeSpoiler(file.path + ' • ' + lines + ' строк', file.code || '');
+    card.appendChild(spoiler);
+  }
+
+  const commitState = state.commits[ts];
+  const pending = state.pendingDiff[ts];
+
+  if (pending) {
+    card.appendChild(el('div', { class: 'console-note', text: '⚠ Diff Guard: ' + pending.report.warnings.join(' ') }));
+    const decisionRow = el('div', { class: 'preview-card__actions' });
+    const acceptBtn = el('button', { class: 'btn btn--primary btn--compact', type: 'button', text: 'Подтвердить сокращение (рефакторинг)' });
+    acceptBtn.addEventListener('click', function () { resolveDiffDecision(ts, 'accept'); });
+    const restoreBtn = el('button', { class: 'btn btn--ghost btn--compact', type: 'button', text: 'Вернуть полный код без сокращений' });
+    restoreBtn.addEventListener('click', function () { resolveDiffDecision(ts, 'restore'); });
+    decisionRow.appendChild(acceptBtn);
+    decisionRow.appendChild(restoreBtn);
+    card.appendChild(decisionRow);
+    return card;
+  }
+
+  if (!commitState || commitState.status === 'preview') {
+    if (state.activeRoom === 'technic') {
+      const pushBtn = el('button', {
+        class: 'btn btn--primary btn--compact',
+        type: 'button',
+        text: '🚀 Запушить в GitHub (' + files.length + ' файл(ов))'
+      });
+      pushBtn.addEventListener('click', function () { startCommitFlow(ts, files); });
+      card.appendChild(pushBtn);
+    }
+    return card;
+  }
+
+  if (commitState.status === 'committed') {
+    card.appendChild(el('div', { class: 'console-note', text: '✅ Запушено (коммит ' + String(commitState.sha || '').slice(0, 7) + ')' }));
+    if (commitState.snapshots && commitState.snapshots.length > 0) {
+      const rollbackBtn = el('button', { class: 'btn btn--ghost btn--compact', type: 'button', text: '↩ Откатить коммит (Rollback)' });
+      rollbackBtn.addEventListener('click', function () { rollbackCommit(ts); });
+      card.appendChild(rollbackBtn);
+    }
+    return card;
+  }
+
+  card.appendChild(el('div', { class: 'console-note', text: '↩ Коммит откачен, файлы возвращены к прежней версии' }));
+  return card;
+}
+
 function renderMessage(msg) {
   if (msg.role === 'system') {
     return el('div', { class: 'msg msg--system', text: String(msg.content || '') });
   }
+
   const isUser = msg.role === 'user';
   const wrap = el('div', { class: isUser ? 'msg msg--user' : 'msg msg--ai' });
   wrap.appendChild(el('div', { class: 'msg__meta', text: metaText(msg) }));
   const content = String(msg.content || '');
 
   if (isUser) {
-    const body = el('div', { class: 'msg__body' });
-    body.textContent = content;
-    wrap.appendChild(body);
+    wrap.appendChild(textBlock(content));
     wrap.appendChild(actionButtonsRow(msg));
     return wrap;
   }
 
-  const files = parseFilesFromResponse(content);
-  const prose = stripFencedCode(content).trim();
+  // ---- Ответ ассистента: пузырь никогда не пустой ----
+  const files = Array.isArray(msg.files) ? msg.files : parseFilesFromResponse(content);
+  const prose = String(msg.summary || msg.rawText || stripFencedCode(content).trim() || '').trim();
+
   if (files.length > 0) {
-    const names = files.slice(0, 4).map(function (f) { return f.path; }).join(', ') + (files.length > 4 ? '…' : '');
-    wrap.appendChild(el('div', {
-      class: 'console-note',
-      text: '📦 Файлов в ответе: ' + files.length + ' (' + names + ') | Мыслей: ' + prose.length + ' симв.'
-    }));
-    const body = el('div', { class: 'msg__body' });
-    if (prose) body.appendChild(el('p', { text: prose }));
-    body.hidden = true;
-    const toggle = el('button', { class: 'btn btn--ghost btn--compact', type: 'button', text: '▾ Развернуть' });
-    toggle.addEventListener('click', function () {
-      body.hidden = !body.hidden;
-      toggle.textContent = body.hidden ? '▾ Развернуть' : '▴ Свернуть';
-    });
-    wrap.appendChild(toggle);
-    wrap.appendChild(body);
+    const summaryText = prose || 'Готово';
+    wrap.appendChild(textBlock(summaryText));
+    wrap.appendChild(renderFilesCard(msg, files));
   } else {
+    const raw = msg.rawText || msg.text || content || 'Готово';
     const body = el('div', { class: 'msg__body' });
-    body.textContent = content;
+    renderRichText(body, raw);
+    if (!body.childNodes.length) body.appendChild(textBlock('Готово'));
     wrap.appendChild(body);
   }
 
   wrap.appendChild(actionButtonsRow(msg));
 
-  if (state.activeRoom === 'technic') {
-    wrap.appendChild(renderCommitCard(msg, files));
-  }
   if (state.activeRoom === 'theoretic') {
-    wrap.appendChild(renderPassTzButton(content));
+    const tzText = extractTechSpec(content) || content.trim();
+    if (tzText) {
+      const passBtn = el('button', { class: 'btn btn--primary btn--compact', type: 'button', text: 'Передать ТЗ Технику ➔' });
+      passBtn.addEventListener('click', function () {
+        passTextToTechnician(tzText).catch(showError);
+      });
+      wrap.appendChild(passBtn);
+    }
   }
   return wrap;
-}
-
-function renderPassTzButton(content) {
-  const tzText = extractTechSpec(content) || String(content || '').trim();
-  const btn = el('button', { class: 'btn btn--primary btn--compact', type: 'button', text: 'Передать ТЗ Технику ➔' });
-  btn.addEventListener('click', function () {
-    passTextToTechnician(tzText);
-  });
-  return btn;
 }
 
 // ===================== ПЕРЕДАЧА ТЗ В ПОЛЕ ВВОДА ТЕХНИКА =====================
@@ -405,58 +516,14 @@ export async function passTextToTechnician(text) {
     try {
       input.setSelectionRange(input.value.length, input.value.length);
     } catch (err) {
-      /*.setSelectionRange недоступен — не критично */
+      /* setSelectionRange недоступен — не критично */
     }
   }
   updateForecast();
   toast('ТЗ вставлено в поле ввода Техника — проверьте и нажмите «Отправить»');
 }
 
-// ===================== КАРТОЧКА КОММИТА (ТЕХНИК) =====================
-
-function renderCommitCard(msg, files) {
-  if (files.length === 0) return el('div');
-  const ts = msg.ts || 0;
-  const card = el('div', { class: 'preview-card' });
-  const chips = el('div', { class: 'preview-card__actions' });
-  for (const file of files) {
-    chips.appendChild(el('span', { class: 'preview-card__meta', text: file.path + ' • ' + countCodeLines(file.code) + ' строк' }));
-  }
-  card.appendChild(chips);
-
-  const pending = state.pendingDiff[ts];
-  if (pending) {
-    card.appendChild(el('div', { class: 'console-note', text: '⚠ Diff Guard: ' + pending.report.warnings.join(' ') }));
-    const row = el('div', { class: 'preview-card__actions' });
-    const acceptBtn = el('button', { class: 'btn btn--primary btn--compact', type: 'button', text: 'Подтвердить сокращение (рефакторинг)' });
-    acceptBtn.addEventListener('click', function () { resolveDiffDecision(ts, 'accept'); });
-    const restoreBtn = el('button', { class: 'btn btn--ghost btn--compact', type: 'button', text: 'Вернуть полный код без сокращений' });
-    restoreBtn.addEventListener('click', function () { resolveDiffDecision(ts, 'restore'); });
-    row.appendChild(acceptBtn);
-    row.appendChild(restoreBtn);
-    card.appendChild(row);
-    return card;
-  }
-
-  const commitState = state.commits[ts];
-  if (!commitState || commitState.status === 'preview') {
-    const pushBtn = el('button', { class: 'btn btn--primary btn--compact', type: 'button', text: '🚀 Запушить в GitHub' });
-    pushBtn.addEventListener('click', function () { startCommitFlow(ts, files); });
-    card.appendChild(pushBtn);
-    return card;
-  }
-  if (commitState.status === 'committed') {
-    card.appendChild(el('div', { class: 'console-note', text: '✅ Запушено (коммит ' + String(commitState.sha || '').slice(0, 7) + ')' }));
-    if (commitState.snapshots && commitState.snapshots.length > 0) {
-      const rollbackBtn = el('button', { class: 'btn btn--ghost btn--compact', type: 'button', text: '↩ Откатить коммит (Rollback)' });
-      rollbackBtn.addEventListener('click', function () { rollbackCommit(ts); });
-      card.appendChild(rollbackBtn);
-    }
-    return card;
-  }
-  card.appendChild(el('div', { class: 'console-note', text: '↩ Коммит откачен, файлы возвращены к прежней версии' }));
-  return card;
-}
+// ===================== КОММИТ: DIFF GUARD, ПУШ, ОТКАТ =====================
 
 async function startCommitFlow(ts, files) {
   if (!state.project) {
@@ -620,12 +687,23 @@ async function gatherTechnicianFiles(text, memory, attached) {
   return files;
 }
 
+/** Мгновенная остановка: увеличивает поколение запроса, скрывает плашку, разблокирует кнопку. */
+function stopGeneration() {
+  state.requestGen += 1;
+  state.busy = false;
+  if (state.activeCtrl) {
+    state.activeCtrl.stop();
+    state.activeCtrl = null;
+  }
+  const bar = byId('execStatus');
+  if (bar) bar.hidden = true;
+  setSendLabel('Отправить');
+  toast('Генерация остановлена');
+}
+
 export async function handleSendCurrentMessage() {
   if (state.busy) {
-    state.abortRequested = true;
-    setSendLabel('Стоп…');
-    const textEl = byId('execStatusText');
-    if (textEl) textEl.textContent = 'Останавливаю...';
+    stopGeneration();
     return;
   }
   const input = byId('messageInput');
@@ -680,9 +758,9 @@ export async function handleSendCurrentMessage() {
   await renderFeed();
   updateForecast();
 
-  // 2) Живая плашка статуса с таймером
+  // 2) Живая плашка статуса с таймером; фиксируем поколение запроса
   state.busy = true;
-  state.abortRequested = false;
+  const gen = ++state.requestGen;
   setSendLabel('Стоп');
   const ctrl = startStatus(['Читаю карту проекта...', 'Выполняю запрос...', 'Разбираю файлы...']);
 
@@ -702,13 +780,23 @@ export async function handleSendCurrentMessage() {
     ctrl.next();
     const res = await chatCompletion(role, messages, { maxTokens: params.maxTokens });
 
-    if (state.abortRequested) {
-      await sessions.addMessage(branch.id, { role: 'system', room: role, content: '⏹ Генерация остановлена пользователем', ts: Date.now() });
-      await renderFeed();
-      return;
-    }
+    // Поздний ответ после «Стоп» или новой отправки — молча игнорируем
+    if (gen !== state.requestGen) return;
+
     ctrl.next();
-    const aiMsg = { role: 'assistant', room: role, content: res.text, ts: Date.now() };
+    const files = parseFilesFromResponse(res.text).map(function (f) {
+      return { path: f.path, language: f.language, code: f.code };
+    });
+    const summary = stripFencedCode(res.text).trim();
+    const aiMsg = {
+      role: 'assistant',
+      room: role,
+      content: res.text,
+      rawText: res.text,
+      summary: summary,
+      files: files,
+      ts: Date.now()
+    };
     await sessions.addMessage(branch.id, aiMsg);
     try {
       await recordFromUsage(res.usage, { role: role, projectId: state.project.id });
@@ -718,7 +806,16 @@ export async function handleSendCurrentMessage() {
     await renderFeed();
     updateExpensesDisplay();
   } catch (err) {
-    const errMsg = { role: 'assistant', room: role, content: '⚠ Ошибка: ' + ((err && err.message) || err), ts: Date.now() };
+    if (gen !== state.requestGen) return; // сбой устаревшего запроса не показываем
+    const errMsg = {
+      role: 'assistant',
+      room: role,
+      content: '⚠ Ошибка: ' + ((err && err.message) || err),
+      rawText: '⚠ Ошибка: ' + ((err && err.message) || err),
+      summary: '⚠ Ошибка: ' + ((err && err.message) || err),
+      files: [],
+      ts: Date.now()
+    };
     try {
       await sessions.addMessage(branch.id, errMsg);
     } catch (e2) {
@@ -727,10 +824,12 @@ export async function handleSendCurrentMessage() {
     await renderFeed();
     showError(err);
   } finally {
-    ctrl.stop();
-    state.busy = false;
-    state.abortRequested = false;
-    setSendLabel('Отправить');
+    if (gen === state.requestGen) {
+      ctrl.stop();
+      state.activeCtrl = null;
+      state.busy = false;
+      setSendLabel('Отправить');
+    }
   }
 }
 
@@ -1024,7 +1123,8 @@ function bindSendControls() {
     input.setAttribute('data-forge-bound', '1');
     input.addEventListener('input', updateForecast);
     input.addEventListener('keydown', function (event) {
-      if (event.key === 'Enter' && (event.ctrlKey || event.metaKey || !event.shiftKey)) {
+      // Отправка только по Ctrl+Enter (или Cmd+Enter); обычный Enter — перенос строки
+      if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
         event.preventDefault();
         handleSendCurrentMessage().catch(showError);
       }
@@ -1132,12 +1232,37 @@ function injectControlExtras() {
 }
 
 export async function initChatUI() {
-  safe(bindRoomTabs, 'Комнаты чата');
-  safe(bindSendControls, 'Отправка сообщения');
-  safe(bindBranchControls, 'Ветки истории');
-  safe(bindTariffs, 'Тарифы');
-  safe(bindJumpButtons, 'Кнопки прыжка');
-  safe(injectControlExtras, 'Панель управления чатом');
+  setupViewportTracking();
+  try {
+    bindRoomTabs();
+  } catch (err) {
+    showError('[' + 'Комнаты чата' + '] ' + err.message);
+  }
+  try {
+    bindSendControls();
+  } catch (err) {
+    showError('[' + 'Отправка сообщения' + '] ' + err.message);
+  }
+  try {
+    bindBranchControls();
+  } catch (err) {
+    showError('[' + 'Ветки истории' + '] ' + err.message);
+  }
+  try {
+    bindTariffs();
+  } catch (err) {
+    showError('[' + 'Тарифы' + '] ' + err.message);
+  }
+  try {
+    bindJumpButtons();
+  } catch (err) {
+    showError('[' + 'Кнопки прыжка' + '] ' + err.message);
+  }
+  try {
+    injectControlExtras();
+  } catch (err) {
+    showError('[' + 'Панель управления чатом' + '] ' + err.message);
+  }
   renderAttachChips();
   await refreshChatContext();
   return true;
