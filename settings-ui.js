@@ -1,9 +1,12 @@
 /* ============================================================
-   ForgeCore — settings-ui.js (ШАГ 6): «Пульт управления ИИ».
+   ForgeCore — settings-ui.js (FIX 2): «Пульт управления ИИ».
    Шаблоны площадок, 5 моделей ролей, 4 кастомных тарифа,
    ползунки и тумблеры (в т.ч. индивидуально по чатам),
    экспорт/импорт базы по выбранному пути (AES-GCM) и
    очистка старых снапшотов. Правило «без ругани при пустых полях».
+   FIX: Max Tokens — ползунок до 131072 + свободное числовое поле
+   без верхнего лимита (значение сохраняется в базу и уходит
+   в max_tokens без потолка 32768).
    ============================================================ */
 
 import {
@@ -159,7 +162,7 @@ function toggleRow(id, title, desc, checked) {
   const box = el('input', { type: 'checkbox', id });
   box.checked = Boolean(checked);
   const status = el('span', { class: 'choice-card__desc', id: id + 'Status', text: checked ? 'ON' : 'OFF' });
-  box.addEventListener('change', () => { status.textContent = box.checked ? 'ON' : 'OFF'; });
+  box.addEventListener('change', function () { status.textContent = box.checked ? 'ON' : 'OFF'; });
   return el('label', { class: 'choice-card' }, [
     box,
     el('span', { class: 'choice-card__body' }, [
@@ -173,11 +176,49 @@ function toggleRow(id, title, desc, checked) {
 function sliderRow(id, labelText, min, max, step, value, suffix) {
   const out = el('output', { id: id + 'Value', text: String(value) + (suffix || '') });
   const input = el('input', { type: 'range', id, class: 'ai-slider', min: String(min), max: String(max), step: String(step), value: String(value) });
-  input.addEventListener('input', () => { out.textContent = input.value + (suffix || ''); });
+  input.addEventListener('input', function () { out.textContent = input.value + (suffix || ''); });
   return el('div', { class: 'slider-row' }, [
     el('div', { class: 'slider-row__head' }, [el('label', { for: id, text: labelText }), out]),
     input
   ]);
+}
+
+/** Ползунок + свободное числовое поле без верхнего лимита (для Max Tokens). */
+function sliderWithNumber(id, labelText, min, max, step, value, numberId) {
+  const out = el('output', { id: id + 'Value', text: String(value) });
+  const num = el('input', {
+    id: numberId,
+    class: 'text-input',
+    type: 'number',
+    min: '512',
+    step: '1024',
+    inputmode: 'numeric',
+    placeholder: 'например: 65536',
+    value: String(value)
+  });
+  const input = el('input', {
+    type: 'range', id, class: 'ai-slider',
+    min: String(min), max: String(max), step: String(step),
+    value: String(Math.min(Number(value) || value, max))
+  });
+  input.addEventListener('input', function () {
+    out.textContent = input.value;
+    num.value = input.value;
+  });
+  num.addEventListener('input', function () {
+    const v = Number(num.value);
+    if (Number.isFinite(v) && v > 0) {
+      out.textContent = String(Math.round(v));
+      input.value = String(Math.min(v, max));
+    }
+  });
+  const wrap = el('div', { class: 'slider-row' }, [
+    el('div', { class: 'slider-row__head' }, [el('label', { for: id, text: labelText }), out]),
+    input,
+    el('div', { class: 'console-note', text: 'Или введите точное число вручную — без верхнего потолка:' }),
+    num
+  ]);
+  return wrap;
 }
 
 // ===================== ПОСТРОЕНИЕ РАСШИРЕННОГО ПУЛЬТА =====================
@@ -197,7 +238,7 @@ function ensureConsoleLayout() {
     tplSelect.appendChild(el('option', { value: key, text: PROVIDER_TEMPLATES[key].label }));
   }
   tplSelect.value = consoleState.template;
-  tplSelect.addEventListener('change', () => applyProviderTemplate(tplSelect.value));
+  tplSelect.addEventListener('change', function () { applyProviderTemplate(tplSelect.value); });
   const baseUrlInput = el('input', { id: 'consoleBaseUrl', class: 'text-input', placeholder: 'https://api.example.com/v1', 'auto-complete': 'off' });
   const currencySelect = el('select', { id: 'consoleCurrency', class: 'select-input' });
   for (const code of Object.keys(CURRENCIES)) {
@@ -220,7 +261,7 @@ function ensureConsoleLayout() {
   const roleSelector = el('select', { id: 'consoleRoleSelector', class: 'select-input' });
   for (const role of ROLES) roleSelector.appendChild(el('option', { value: role, text: ROLE_TITLES[role] }));
   roleSelector.value = 'technician';
-  roleSelector.addEventListener('change', () => refreshPerRoleSliders(roleSelector.value));
+  roleSelector.addEventListener('change', function () { refreshPerRoleSliders(roleSelector.value); });
   modelSection.appendChild(field('Параметры ниже правятся для чата (индивидуально)', roleSelector));
   for (const role of ROLES) {
     modelSection.appendChild(field(ROLE_TITLES[role], el('input', {
@@ -253,7 +294,7 @@ function ensureConsoleLayout() {
   const sendTempToggle = toggleRow('toggleSendTemperature', 'Передавать Temperature в API', 'При OFF температура не уходит в запрос; для reasoning-моделей защита от 400 включена всегда', consoleState.toggles.sendTemperature !== false);
   sliderSection.appendChild(sendTempToggle);
   sliderSection.appendChild(sliderRow('consoleSliderTemperature', 'Temperature (0.0–1.0)', 0, 1, 0.1, consoleState.params.temperature, ''));
-  sliderSection.appendChild(sliderRow('consoleSliderMaxTokens', 'Max Tokens (2048–32768)', 2048, 32768, 2048, consoleState.params.maxTokens, ''));
+  sliderSection.appendChild(sliderWithNumber('consoleSliderMaxTokens', 'Max Tokens (ползунок до 131072 + свободный ввод)', 2048, 131072, 2048, consoleState.params.maxTokens, 'consoleMaxTokensNumber'));
   sliderSection.appendChild(sliderRow('consoleSliderContext', 'Глубина памяти чата (Хвост истории, 0–10)', 0, 10, 1, consoleState.params.contextMessages, ''));
   root.appendChild(sliderSection);
 
@@ -272,9 +313,9 @@ function ensureConsoleLayout() {
   const importBtn = el('button', { id: 'btnConsoleImport', class: 'btn btn--ghost btn--compact', type: 'button', text: '📥 Импорт базы из файла' });
   const clearSnapBtn = el('button', { id: 'btnClearSnapshots', class: 'btn btn--ghost btn--compact', type: 'button', text: '🧹 Очистить старые снапшоты' });
   const dataStatus = el('div', { class: 'console-note', id: 'consoleDataStatus', text: '' });
-  exportBtn.addEventListener('click', () => exportDatabaseInteractive());
-  importBtn.addEventListener('click', () => importDatabaseInteractive());
-  clearSnapBtn.addEventListener('click', () => cleanupOldSnapshots());
+  exportBtn.addEventListener('click', function () { exportDatabaseInteractive().catch(function (err) { if (window.forgeShowError) window.forgeShowError(String(err.message || err)); }); });
+  importBtn.addEventListener('click', function () { importDatabaseInteractive().catch(function (err) { if (window.forgeShowError) window.forgeShowError(String(err.message || err)); }); });
+  clearSnapBtn.addEventListener('click', function () { cleanupOldSnapshots().catch(function (err) { if (window.forgeShowError) window.forgeShowError(String(err.message || err)); }); });
   dataSection.appendChild(el('div', { class: 'v-form' }, [
     el('div', { class: 'console-actions' }, [exportBtn, importBtn, clearSnapBtn]),
     dataStatus
@@ -287,7 +328,7 @@ function ensureConsoleLayout() {
 
 function applyProviderTemplate(key) {
   const tpl = PROVIDER_TEMPLATES[key] || PROVIDER_TEMPLATES.custom;
-  const setVal = (id, value) => { const node = byId(id); if (node) node.value = value; };
+  const setVal = function (id, value) { const node = byId(id); if (node) node.value = value; };
   setVal('consoleBaseUrl', tpl.baseUrl);
   setVal('consoleProviderTemplate', key);
   for (const role of ROLES) setVal('consoleModel_' + role, tpl.models[role] || '');
@@ -300,7 +341,11 @@ function applyProviderTemplate(key) {
   const cur = byId('consoleCurrency');
   if (cur) cur.value = tpl.currency;
   const gw = byId('toggleGatewayPricing');
-  if (gw) { gw.checked = tpl.gatewayPricing; const st = byId('toggleGatewayPricingStatus'); if (st) st.textContent = tpl.gatewayPricing ? 'ON' : 'OFF'; }
+  if (gw) {
+    gw.checked = tpl.gatewayPricing;
+    const st = byId('toggleGatewayPricingStatus');
+    if (st) st.textContent = tpl.gatewayPricing ? 'ON' : 'OFF';
+  }
   consoleState.template = key;
   consoleState.toggles.sendTemperature = consoleState.toggles.sendTemperature !== false;
   persistConsole();
@@ -320,16 +365,17 @@ function refreshPerRoleSliders(role) {
   const perRole = consoleState.perRole[role] || {};
   const temp = byId('consoleSliderTemperature');
   const maxT = byId('consoleSliderMaxTokens');
+  const maxTNum = byId('consoleMaxTokensNumber');
   const ctx = byId('consoleSliderContext');
-  if (temp) { temp.value = String(perRole.temperature != null ? perRole.temperature : consoleState.params.temperature); }
-  if (maxT) { maxT.value = String(perRole.maxTokens != null ? perRole.maxTokens : consoleState.params.maxTokens); }
-  if (ctx) { ctx.value = String(perRole.context != null ? perRole.context : consoleState.params.contextMessages); }
-  [temp && 'consoleSliderTemperature', maxT && 'consoleSliderMaxTokens', ctx && 'consoleSliderContext'].forEach((id) => {
-    if (!id) return;
+  if (temp) temp.value = String(perRole.temperature != null ? perRole.temperature : consoleState.params.temperature);
+  if (maxT) maxT.value = String(perRole.maxTokens != null ? Math.min(perRole.maxTokens, 131072) : Math.min(consoleState.params.maxTokens, 131072));
+  if (maxTNum) maxTNum.value = String(perRole.maxTokens != null ? perRole.maxTokens : consoleState.params.maxTokens);
+  if (ctx) ctx.value = String(perRole.context != null ? perRole.context : consoleState.params.contextMessages);
+  for (const id of ['consoleSliderTemperature', 'consoleSliderMaxTokens', 'consoleSliderContext']) {
     const out = byId(id + 'Value');
     const inp = byId(id);
     if (out && inp) out.textContent = inp.value;
-  });
+  }
 }
 
 // ===================== ЗАГРУЗКА СОСТОЯНИЯ В ФОРМУ =====================
@@ -351,7 +397,11 @@ export async function loadConsoleFromProfile() {
   const currency = byId('consoleCurrency');
   if (currency) currency.value = econ.currency;
   const gw = byId('toggleGatewayPricing');
-  if (gw) { gw.checked = econ.gatewayPricing; const st = byId('toggleGatewayPricingStatus'); if (st) st.textContent = econ.gatewayPricing ? 'ON' : 'OFF'; }
+  if (gw) {
+    gw.checked = econ.gatewayPricing;
+    const st = byId('toggleGatewayPricingStatus');
+    if (st) st.textContent = econ.gatewayPricing ? 'ON' : 'OFF';
+  }
   const rateUsd = byId('consoleRateUsd');
   const rateEur = byId('consoleRateEur');
   if (rateUsd) rateUsd.value = String(econ.rates.USD);
@@ -360,7 +410,7 @@ export async function loadConsoleFromProfile() {
   const tariffs = saved.tariffs || getTariffs();
   for (const name of TARIFF_ORDER) {
     const t = tariffs[name] || {};
-    const setVal = (id, v) => { const n = byId(id); if (n) n.value = String(v); };
+    const setVal = function (id, v) { const n = byId(id); if (n) n.value = String(v); };
     setVal('tariffModel_' + name, t.model || '');
     setVal('tariffInput_' + name, t.inputPrice != null ? t.inputPrice : FALLBACK_PRICES.inputPrice);
     setVal('tariffOutput_' + name, t.outputPrice != null ? t.outputPrice : FALLBACK_PRICES.outputPrice);
@@ -393,11 +443,22 @@ function applyTogglesToUi(savedConsole) {
 }
 
 function refreshAllValues() {
-  for (const id of ['consoleSliderTemperature', 'consoleSliderMaxTokens', 'consoleSliderContext', 'sliderTemperature', 'sliderTopP', 'sliderMaxTokens', 'sliderContext']) {
+  const values = {
+    consoleSliderTemperature: consoleState.params.temperature,
+    consoleSliderMaxTokens: Math.min(consoleState.params.maxTokens, 131072),
+    consoleSliderContext: consoleState.params.contextMessages,
+    sliderTemperature: consoleState.params.temperature,
+    sliderMaxTokens: Math.min(consoleState.params.maxTokens, 131072),
+    sliderContext: consoleState.params.contextMessages
+  };
+  for (const id of Object.keys(values)) {
     const inp = byId(id);
     const out = byId(id + 'Value');
-    if (inp && out) out.textContent = inp.value;
+    if (inp) inp.value = String(values[id]);
+    if (out) out.textContent = String(values[id]);
   }
+  const maxTNum = byId('consoleMaxTokensNumber');
+  if (maxTNum) maxTNum.value = String(consoleState.params.maxTokens);
   refreshCurrencyNote();
 }
 
@@ -418,14 +479,18 @@ function readToggle(id, fallback) {
  * Сбор состояния пульта. Правило «без ругани при пустых полях»:
  * пустая модель любой роли или тарифа молча получает FALLBACK_MODEL
  * с ценой 0.4 / 80 — без ошибок и блокировок.
+ * Max Tokens читается в приоритете из свободного числового поля
+ * (без потолка), затем из ползунка.
  */
 export function collectConsoleState() {
   const roleSelector = byId('consoleRoleSelector');
   const activeRole = roleSelector ? roleSelector.value : 'technician';
   const perRole = JSON.parse(JSON.stringify(consoleState.perRole));
+  const maxTokensValue = readNumber('consoleMaxTokensNumber', 0);
+  const maxTokensSlider = readNumber('consoleSliderMaxTokens', consoleState.params.maxTokens);
   perRole[activeRole] = {
     temperature: readNumber('consoleSliderTemperature', consoleState.params.temperature),
-    maxTokens: readNumber('consoleSliderMaxTokens', consoleState.params.maxTokens),
+    maxTokens: maxTokensValue > 0 ? Math.round(maxTokensValue) : maxTokensSlider,
     context: readNumber('consoleSliderContext', consoleState.params.contextMessages)
   };
   const models = {};
@@ -436,9 +501,10 @@ export function collectConsoleState() {
   }
   const tariffs = {};
   for (const name of TARIFF_ORDER) {
+    const modelNode = byId('tariffModel_' + name);
     tariffs[name] = {
       label: TARIFF_LABELS[name],
-      model: (byId('tariffModel_' + name) || {}).value ? String(byId('tariffModel_' + name).value).trim() : '',
+      model: modelNode && modelNode.value ? String(modelNode.value).trim() : '',
       inputPrice: readNumber('tariffInput_' + name, FALLBACK_PRICES.inputPrice),
       outputPrice: readNumber('tariffOutput_' + name, FALLBACK_PRICES.outputPrice),
       coef: readNumber('tariffCoef_' + name, 1)
@@ -448,17 +514,17 @@ export function collectConsoleState() {
   return {
     template: (byId('consoleProviderTemplate') || {}).value || consoleState.template,
     baseUrl: (byId('consoleBaseUrl') || {}).value || '',
-    currency,
+    currency: currency,
     gatewayPricing: readToggle('toggleGatewayPricing', true),
     rates: { USD: readNumber('consoleRateUsd', 90), EUR: readNumber('consoleRateEur', 100) },
-    models,
-    tariffs,
-    perRole,
-    activeRole,
+    models: models,
+    tariffs: tariffs,
+    perRole: perRole,
+    activeRole: activeRole,
     params: {
       temperature: readNumber('consoleSliderTemperature', 0.7),
       topP: readNumber('sliderTopP', 1),
-      maxTokens: readNumber('consoleSliderMaxTokens', 2048),
+      maxTokens: maxTokensValue > 0 ? Math.round(maxTokensValue) : maxTokensSlider,
       contextMessages: readNumber('consoleSliderContext', 6)
     },
     toggles: {
@@ -498,11 +564,11 @@ export async function saveConsole() {
   setRate('EUR', state.rates.EUR);
   for (const name of TARIFF_ORDER) saveTariff(name, tariffs[name]);
 
-  // 2) AI-шлюз и параметры
+  // 2) AI-шлюз и параметры — maxTokens уходит в max_tokens без потолка
   setAiProfile({
     baseUrl: state.baseUrl,
     fallbackModel: models.technician,
-    models,
+    models: models,
     params: {
       temperature: state.params.temperature,
       topP: state.params.topP,
@@ -527,7 +593,7 @@ export async function saveConsole() {
   // 4) Локальное состояние пульта
   consoleState = mergeConsole(consoleState, {
     template: state.template,
-    models,
+    models: models,
     perRole: state.perRole,
     params: state.params,
     toggles: state.toggles
@@ -544,8 +610,8 @@ export async function saveConsole() {
     baseUrl: state.baseUrl || profile.baseUrl || '',
     apiKey: profile.apiKey || '',
     githubToken: profile.githubToken || '',
-    models,
-    tariffs,
+    models: models,
+    tariffs: tariffs,
     console: {
       temperature: state.params.temperature,
       topP: state.params.topP,
@@ -578,7 +644,7 @@ export function resetConsole() {
   return getConsoleState();
 }
 
-// ===================== ПАРАМЕТРЫ ДЛЯ ЧАТОВ (ШАГ 7) =====================
+// ===================== ПАРАМЕТРЫ ДЛЯ ЧАТОВ =====================
 
 export function getRoleParams(role) {
   const key = ROLES.includes(role) ? role : 'direct';
@@ -630,15 +696,19 @@ export function initConsoleUI() {
     const resetBtn = byId('btnConsoleReset');
     if (openBtn) openBtn.addEventListener('click', openConsole);
     if (closeBtn) closeBtn.addEventListener('click', closeConsole);
-    if (saveBtn) saveBtn.addEventListener('click', () => { saveConsole().catch((err) => window.forgeShowError && window.forgeShowError(String(err.message || err))); });
-    if (resetBtn) resetBtn.addEventListener('click', () => resetConsole());
-    for (const id of ['consoleSliderTemperature', 'consoleSliderMaxTokens', 'consoleSliderContext']) {
+    if (saveBtn) {
+      saveBtn.addEventListener('click', function () {
+        saveConsole().catch(function (err) { if (window.forgeShowError) window.forgeShowError(String(err.message || err)); });
+      });
+    }
+    if (resetBtn) resetBtn.addEventListener('click', function () { resetConsole(); });
+    for (const id of ['consoleSliderTemperature', 'consoleSliderMaxTokens', 'consoleSliderContext', 'consoleMaxTokensNumber']) {
       const node = byId(id);
       if (node) node.addEventListener('input', refreshAllValues);
     }
     uiReady = true;
   }
-  loadConsoleFromProfile().catch((err) => window.forgeShowError && window.forgeShowError(String(err.message || err)));
+  loadConsoleFromProfile().catch(function (err) { if (window.forgeShowError) window.forgeShowError(String(err.message || err)); });
   return true;
 }
 
@@ -646,7 +716,7 @@ export function initConsoleUI() {
 
 function dateStamp() {
   const d = new Date();
-  const pad = (n) => String(n).padStart(2, '0');
+  const pad = function (n) { return String(n).padStart(2, '0'); };
   return d.getFullYear() + pad(d.getMonth() + 1) + pad(d.getDate()) + '-' + pad(d.getHours()) + pad(d.getMinutes());
 }
 
@@ -656,9 +726,10 @@ function setStatus(message) {
   return message;
 }
 
-export async function exportDatabaseInteractive(opts = {}) {
-  const password = opts.password !== undefined
-    ? opts.password
+export async function exportDatabaseInteractive(opts) {
+  const options = opts || {};
+  const password = options.password !== undefined
+    ? options.password
     : (window.prompt('Пароль для шифрования (пусто — без шифрования):') || '');
   const fileName = 'forgecore-backup-' + dateStamp() + (password ? '.enc.json' : '.json');
   const dump = await exportDatabase(password || null);
@@ -675,7 +746,7 @@ export async function exportDatabaseInteractive(opts = {}) {
       const writable = await handle.createWritable();
       await writable.write(new Blob([payload], { type: mime }));
       await writable.close();
-      return { ok: true, method: 'file-picker', path: (handle.name || fileName), fileName, message: 'Сохранено: ' + (handle.name || fileName) };
+      return { ok: true, method: 'file-picker', path: (handle.name || fileName), fileName: fileName, message: 'Сохранено: ' + (handle.name || fileName) };
     } catch (err) {
       if (err && err.name === 'AbortError') return { ok: false, method: 'aborted', message: 'Сохранение отменено' };
     }
@@ -691,7 +762,7 @@ export async function exportDatabaseInteractive(opts = {}) {
       await writable.close();
       const path = (dir.name || 'папка') + '/' + (fileHandle.name || fileName);
       setStatus('Сохранено: ' + path);
-      return { ok: true, method: 'directory-picker', path, fileName, message: 'Сохранено: ' + path };
+      return { ok: true, method: 'directory-picker', path: path, fileName: fileName, message: 'Сохранено: ' + path };
     } catch (err) {
       if (err && err.name === 'AbortError') return { ok: false, method: 'aborted', message: 'Сохранение отменено' };
     }
@@ -703,7 +774,7 @@ export async function exportDatabaseInteractive(opts = {}) {
       const file = new File([payload], fileName, { type: mime });
       if (navigator.canShare({ files: [file] })) {
         await navigator.share({ files: [file], title: 'ForgeCore backup' });
-        return { ok: true, method: 'share', path: fileName, fileName, message: 'Файл передан через системный диалог: ' + fileName };
+        return { ok: true, method: 'share', path: fileName, fileName: fileName, message: 'Файл передан через системный диалог: ' + fileName };
       }
     } catch (err) {
       if (err && err.name === 'AbortError') return { ok: false, method: 'aborted', message: 'Передача отменена' };
@@ -719,22 +790,22 @@ export async function exportDatabaseInteractive(opts = {}) {
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
-    setTimeout(() => URL.revokeObjectURL(url), 4000);
-    return { ok: true, method: 'download', path: 'Загрузки/' + fileName, fileName, message: 'Сохранено в Загрузки/' + fileName };
+    setTimeout(function () { URL.revokeObjectURL(url); }, 4000);
+    return { ok: true, method: 'download', path: 'Загрузки/' + fileName, fileName: fileName, message: 'Сохранено в Загрузки/' + fileName };
   } catch (err) {
     return { ok: false, method: 'error', message: 'Не удалось сохранить файл: ' + (err.message || err) };
   }
 }
 
 function pickFile(accept) {
-  return new Promise((resolve) => {
+  return new Promise(function (resolve) {
     const input = document.createElement('input');
     input.type = 'file';
     input.accept = accept || '.json,application/json';
     input.style.position = 'fixed';
     input.style.left = '-9999px';
     document.body.appendChild(input);
-    input.addEventListener('change', () => {
+    input.addEventListener('change', function () {
       const file = input.files && input.files[0];
       document.body.removeChild(input);
       resolve(file || null);
@@ -760,7 +831,7 @@ export async function importDatabaseInteractive() {
     const message = 'Импортировано: ключей ' + result.keys + ', проектов ' + result.projects + ', сессий ' + result.sessions + ', снапшотов ' + result.snapshots;
     setStatus(message);
     await loadConsoleFromProfile();
-    return { ok: true, result, message };
+    return { ok: true, result: result, message: message };
   } catch (err) {
     const message = 'Ошибка импорта: ' + (err.message || err);
     setStatus(message);
@@ -768,7 +839,7 @@ export async function importDatabaseInteractive() {
   }
 }
 
-export async function cleanupOldSnapshots(keepPerProject = 10) {
+export async function cleanupOldSnapshots(keepPerProject) {
   const keep = Math.max(1, Number(keepPerProject) || 10);
   const projects = await listProjects();
   let removed = 0;
@@ -781,9 +852,8 @@ export async function cleanupOldSnapshots(keepPerProject = 10) {
   }
   const message = 'Удалено старых снапшотов: ' + removed + ' (оставлено по ' + keep + ' на проект)';
   setStatus(message);
-  return { ok: true, removed, keep, message };
+  return { ok: true, removed: removed, keep: keep, message: message };
 }
-
 
 /* ===== Ручной ввод числовых параметров без жёстких верхних ограничений ползунка ===== */
 
@@ -811,27 +881,6 @@ export function applyManualNumericParam(name, rawValue) {
     else { cursor[key] = {}; cursor = cursor[key]; }
   }
   const next = setConsoleState(patch);
-  syncNumericInputs();
+  refreshAllValues();
   return next;
-}
-
-function syncNumericInputs() {
-  const values = {
-    consoleSliderTemperature: consoleState.params.temperature,
-    consoleSliderMaxTokens: consoleState.params.maxTokens,
-    consoleSliderContext: consoleState.params.contextMessages,
-    sliderTemperature: consoleState.params.temperature,
-    sliderMaxTokens: consoleState.params.maxTokens,
-    sliderContext: consoleState.params.contextMessages
-  };
-  for (const id of Object.keys(values)) {
-    const input = byId(id);
-    const output = byId(id + 'Value');
-    const real = values[id];
-    if (input) {
-      const max = Number(input.max);
-      input.value = String(Number.isFinite(max) ? Math.min(real, max) : real);
-    }
-    if (output) output.textContent = String(real);
-  }
 }
