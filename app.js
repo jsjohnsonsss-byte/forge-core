@@ -1,18 +1,24 @@
 /* ============================================================
-   ForgeCore — app.js (ШАГ 8, финал): главный связующий
-   контроллер. Фаза 1 — обработчики интерфейса ДО обращения
-   к IndexedDB и сети (каждый блок в независимом try/catch с
-   выводом в красный баннер). Фаза 2 — инициализация модулей:
-   БД, экономика, профиль ключа → AI, Пульт ИИ, чат, Доктор,
-   менеджер файлов, Мастер старта, вкладки «Ключи» и «Проекты».
+   ForgeCore — app.js (FIX): главный связующий контроллер.
+   Фаза 1 — обработчики интерфейса ДО обращения к IndexedDB и сети
+   (каждый блок в независимом try/catch с выводом в красный баннер),
+   плюс CSS-фикс раскладки: кнопки действий каждого раздела
+   переносятся на отдельную строку и больше не обрезаются.
+   Фаза 2 — инициализация модулей: БД, экономика, профиль ключа → AI,
+   Пульт ИИ, чат, Доктор, менеджер файлов, Мастер старта,
+   вкладки «Ключи» и «Проекты».
    ============================================================ */
 
-import { initDB, listKeyProfiles, getKeyProfile, saveKeyProfile, deleteKeyProfile, getActiveKeyProfile, setActiveKeyProfile, listProjects, getActiveProject, setActiveProject, saveProject } from './db.js';
+import {
+  initDB, listKeyProfiles, getKeyProfile, saveKeyProfile, deleteKeyProfile,
+  getActiveKeyProfile, setActiveKeyProfile, listProjects, getActiveProject,
+  setActiveProject, saveProject
+} from './db.js';
 import { configureGithub } from './github.js';
 import { setAiProfile, getAiSettings } from './ai.js';
 import { initEconomy, saveTariff, TARIFF_ORDER } from './economy.js';
 import { initConsoleUI, openConsole } from './settings-ui.js';
-import { initChatUI, refreshChatProject, switchTab } from './chat-ui.js';
+import { initChatUI, refreshChatContext, switchTab } from './chat-ui.js';
 import { initDoctorUI, refreshDoctorContext } from './doctor.js';
 import { initModals, refreshFilesScreen, openMemoryDrawer } from './modals.js';
 import { initOnboarding, openOnboarding } from './onboarding.js';
@@ -20,16 +26,17 @@ import { initOnboarding, openOnboarding } from './onboarding.js';
 const app = {
   project: null,
   keysBound: false,
-  projectsBound: false,
-  consoleBackdropsBound: false
+  projectsBound: false
 };
 
 // ===================== БАЗОВЫЕ УТИЛИТЫ =====================
 
-function byId(id) { return document.getElementById(id); }
+function byId(id) {
+  return document.getElementById(id);
+}
 
 function showError(message) {
-  if (window.forgeShowError) window.forgeShowError(String(message));
+  if (window.forgeShowError) window.forgeShowError(String((message && message.message) || message));
 }
 
 function toast(message, type) {
@@ -40,10 +47,10 @@ function toast(message, type) {
   node.textContent = String(message);
   container.appendChild(node);
   container.hidden = false;
-  requestAnimationFrame(() => node.classList.add('toast--visible'));
-  setTimeout(() => {
+  requestAnimationFrame(function () { node.classList.add('toast--visible'); });
+  setTimeout(function () {
     node.classList.remove('toast--visible');
-    setTimeout(() => { if (node.parentNode) node.parentNode.removeChild(node); }, 320);
+    setTimeout(function () { if (node.parentNode) node.parentNode.removeChild(node); }, 320);
   }, 2600);
 }
 
@@ -67,7 +74,6 @@ function el(tag, attrs, children) {
   return node;
 }
 
-/** Синхронный защитник: любая ошибка блока уходит в красный баннер, не роняя приложение. */
 function safe(fn, label) {
   try {
     fn();
@@ -76,7 +82,6 @@ function safe(fn, label) {
   }
 }
 
-/** Асинхронный защитник для фазы 2 (IndexedDB и сеть). */
 async function safeAsync(fn, label) {
   try {
     return await fn();
@@ -84,6 +89,25 @@ async function safeAsync(fn, label) {
     showError('[' + label + '] ' + ((err && err.message) || err));
     return undefined;
   }
+}
+
+// ===================== CSS-ФИКС РАСКЛАДКИ РАЗДЕЛОВ =====================
+
+function injectLayoutFix() {
+  if (byId('forgeLayoutFix')) return;
+  const style = document.createElement('style');
+  style.id = 'forgeLayoutFix';
+  style.textContent = [
+    '/* ForgeCore: кнопки действий разделов переносятся на отдельную строку, */',
+    '/* чтобы соседние кнопки не выталкивались за кадр (mobile fix). */',
+    '.screen-header { flex-wrap: wrap; row-gap: 6px; }',
+    '.screen-header__actions { flex: 1 1 100%; flex-wrap: wrap; justify-content: flex-start; }',
+    '.chat-controls__row { flex-wrap: wrap; }',
+    '.chat-controls__row .branch-select { flex: 1 1 140px; min-width: 0; }',
+    '.input-actions { flex-wrap: wrap; }',
+    '.app-header__actions { flex-wrap: nowrap; overflow-x: auto; max-width: 62vw; }'
+  ].join('\n');
+  document.head.appendChild(style);
 }
 
 // ===================== ФАЗА 1: ОБРАБОТЧИКИ ДО IndexedDB И СЕТИ =====================
@@ -110,9 +134,10 @@ function bindNavigationTabs() {
   ];
   for (const pair of tabs) {
     const btn = byId(pair[0]);
-    if (!btn) continue;
-    btn.addEventListener('click', () => {
-      safe(() => {
+    if (!btn || btn.getAttribute('data-forge-bound')) continue;
+    btn.setAttribute('data-forge-bound', '1');
+    btn.addEventListener('click', function () {
+      safe(function () {
         switchTab(pair[1]);
         handleTabSideEffects(pair[1]);
       }, 'Вкладка «' + pair[1] + '»');
@@ -155,15 +180,25 @@ function bindDrawer() {
   const closeBtn = byId('btnDrawerClose');
   const overlay = byId('drawerOverlay');
   const body = byId('drawerBody');
-  if (openBtn) openBtn.addEventListener('click', () => safe(openDrawer, 'Меню ☰'));
-  if (closeBtn) closeBtn.addEventListener('click', () => safe(closeDrawer, 'Закрытие меню'));
-  if (overlay) overlay.addEventListener('click', () => safe(closeDrawer, 'Закрытие меню'));
-  if (body) {
-    body.addEventListener('click', (event) => {
+  if (openBtn && !openBtn.getAttribute('data-forge-bound')) {
+    openBtn.setAttribute('data-forge-bound', '1');
+    openBtn.addEventListener('click', function () { safe(openDrawer, 'Меню ☰'); });
+  }
+  if (closeBtn && !closeBtn.getAttribute('data-forge-bound')) {
+    closeBtn.setAttribute('data-forge-bound', '1');
+    closeBtn.addEventListener('click', function () { safe(closeDrawer, 'Закрытие меню'); });
+  }
+  if (overlay && !overlay.getAttribute('data-forge-bound')) {
+    overlay.setAttribute('data-forge-bound', '1');
+    overlay.addEventListener('click', function () { safe(closeDrawer, 'Закрытие меню'); });
+  }
+  if (body && !body.getAttribute('data-forge-bound')) {
+    body.setAttribute('data-forge-bound', '1');
+    body.addEventListener('click', function (event) {
       const target = event.target.closest('[data-action]');
       if (!target) return;
       const action = target.getAttribute('data-action');
-      safe(() => {
+      safe(function () {
         closeDrawer();
         if (action === 'projects') {
           switchTab('projects');
@@ -178,9 +213,9 @@ function bindDrawer() {
           switchTab('doctor');
           safeAsync(refreshDoctorContext, 'Контекст Доктора');
         } else if (action === 'memory-arch') {
-          safeAsync(() => openMemoryDrawer('ARCHITECTURE.md'), 'Память ARCHITECTURE.md');
+          safeAsync(function () { return openMemoryDrawer('ARCHITECTURE.md'); }, 'Память ARCHITECTURE.md');
         } else if (action === 'memory-devlog') {
-          safeAsync(() => openMemoryDrawer('DEVLOG.md'), 'Память DEVLOG.md');
+          safeAsync(function () { return openMemoryDrawer('DEVLOG.md'); }, 'Память DEVLOG.md');
         } else if (action === 'console') {
           openConsole();
         } else if (action === 'github') {
@@ -198,31 +233,49 @@ function bindHeaderButtons() {
   const devlogBtn = byId('btnDevlogMemory');
   const consoleBtn = byId('btnConsole');
   const pagesBtn = byId('btnGithubPages');
-  if (archBtn) archBtn.addEventListener('click', () => safe(() => openMemoryDrawer('ARCHITECTURE.md'), 'Память ARCHITECTURE.md'));
-  if (devlogBtn) devlogBtn.addEventListener('click', () => safe(() => openMemoryDrawer('DEVLOG.md'), 'Память DEVLOG.md'));
-  if (consoleBtn) {
-    consoleBtn.addEventListener('click', () => safe(() => {
-      openConsole();
-      safeAsync(initConsoleUI, 'Пульт ИИ');
-    }, 'Пульт ИИ 🎛'));
+  if (archBtn && !archBtn.getAttribute('data-forge-bound')) {
+    archBtn.setAttribute('data-forge-bound', '1');
+    archBtn.addEventListener('click', function () {
+      safeAsync(function () { return openMemoryDrawer('ARCHITECTURE.md'); }, 'Память ARCHITECTURE.md');
+    });
   }
-  if (pagesBtn) pagesBtn.addEventListener('click', () => safe(() => safeAsync(openProjectPages, 'GitHub Pages'), 'Ссылка 🌐'));
+  if (devlogBtn && !devlogBtn.getAttribute('data-forge-bound')) {
+    devlogBtn.setAttribute('data-forge-bound', '1');
+    devlogBtn.addEventListener('click', function () {
+      safeAsync(function () { return openMemoryDrawer('DEVLOG.md'); }, 'Память DEVLOG.md');
+    });
+  }
+  if (consoleBtn && !consoleBtn.getAttribute('data-forge-bound')) {
+    consoleBtn.setAttribute('data-forge-bound', '1');
+    consoleBtn.addEventListener('click', function () {
+      safe(function () { openConsole(); }, 'Пульт ИИ 🎛');
+      safeAsync(initConsoleUI, 'Пульт ИИ');
+    });
+  }
+  if (pagesBtn && !pagesBtn.getAttribute('data-forge-bound')) {
+    pagesBtn.setAttribute('data-forge-bound', '1');
+    pagesBtn.addEventListener('click', function () {
+      safeAsync(openProjectPages, 'GitHub Pages 🌐');
+    });
+  }
 }
 
 function bindStartWizard() {
   const btn = byId('btnStartWizard');
-  if (btn) {
-    btn.addEventListener('click', () => safe(() => openOnboarding(), 'Мастер старта'));
+  if (btn && !btn.getAttribute('data-forge-bound')) {
+    btn.setAttribute('data-forge-bound', '1');
+    btn.addEventListener('click', function () {
+      safe(openOnboarding, 'Мастер старта 🚀');
+    });
   }
-  // Реакция на завершение мастера (событие из onboarding.js)
-  window.addEventListener('forgecore:project-ready', () => {
-    safeAsync(async () => {
+  window.addEventListener('forgecore:project-ready', function () {
+    safeAsync(async function () {
       await refreshProjectState();
-      await refreshChatProject();
+      await refreshChatContext();
       await refreshDoctorContext();
       await refreshFilesScreen();
-      renderProjectsScreen();
       renderKeysScreen();
+      renderProjectsScreen();
     }, 'Обновление после Мастера старта');
   });
 }
@@ -230,19 +283,21 @@ function bindStartWizard() {
 function bindLegacyWizard() {
   const modal = byId('wizardModal');
   const closeBtn = byId('btnWizardClose');
-  if (closeBtn && modal) closeBtn.addEventListener('click', () => safe(() => { modal.hidden = true; }, 'Старый мастер'));
-  if (modal) {
-    modal.addEventListener('click', (event) => {
-      if (event.target === modal) safe(() => { modal.hidden = true; }, 'Старый мастер');
+  if (closeBtn && modal && !closeBtn.getAttribute('data-forge-bound')) {
+    closeBtn.setAttribute('data-forge-bound', '1');
+    closeBtn.addEventListener('click', function () { safe(function () { modal.hidden = true; }, 'Старый мастер'); });
+  }
+  if (modal && !modal.getAttribute('data-forge-bound')) {
+    modal.setAttribute('data-forge-bound', '1');
+    modal.addEventListener('click', function (event) {
+      if (event.target === modal) safe(function () { modal.hidden = true; }, 'Старый мастер');
     });
   }
-}
-
-function bindConsoleBackdrop() {
   const consoleModal = byId('consoleModal');
-  if (consoleModal) {
-    consoleModal.addEventListener('click', (event) => {
-      if (event.target === consoleModal) safe(() => { consoleModal.hidden = true; }, 'Пульт ИИ');
+  if (consoleModal && !consoleModal.getAttribute('data-forge-bound')) {
+    consoleModal.setAttribute('data-forge-bound', '1');
+    consoleModal.addEventListener('click', function (event) {
+      if (event.target === consoleModal) safe(function () { consoleModal.hidden = true; }, 'Пульт ИИ (фон)');
     });
   }
 }
@@ -278,15 +333,15 @@ async function applyProfileToAi(profile) {
   });
   if (profile.tariffs) {
     for (const name of TARIFF_ORDER) {
-      if (profile.tariffs[name]) saveTariff(name, profile.tariffs[name]);
+      if (profile.tariffs[name]) {
+        try {
+          saveTariff(name, profile.tariffs[name]);
+        } catch (err) {
+          /* тариф опционален */
+        }
+      }
     }
   }
-}
-
-async function applyActiveProfile() {
-  const profile = await getActiveKeyProfile();
-  await applyProfileToAi(profile);
-  return profile;
 }
 
 async function refreshProjectState() {
@@ -296,9 +351,19 @@ async function refreshProjectState() {
   if (app.project) {
     let key = null;
     if (app.project.keyId) {
-      try { key = await getKeyProfile(app.project.keyId); } catch (err) { key = null; }
+      try {
+        key = await getKeyProfile(app.project.keyId);
+      } catch (err) {
+        key = null;
+      }
     }
-    if (!key) key = await getActiveKeyProfile();
+    if (!key) {
+      try {
+        key = await getActiveKeyProfile();
+      } catch (err) {
+        key = null;
+      }
+    }
     configureGithub({
       owner: app.project.owner || '',
       repo: app.project.repo || '',
@@ -315,10 +380,10 @@ function ensureKeysConsoleButton() {
   const header = document.querySelector('#screenKeys .screen-header');
   if (!header || byId('btnKeysConsole')) return;
   const btn = el('button', { id: 'btnKeysConsole', class: 'btn btn--ghost btn--compact', type: 'button', text: '🎛 Пульт тонких настроек ИИ' });
-  btn.addEventListener('click', () => safe(() => {
-    openConsole();
+  btn.addEventListener('click', function () {
+    safe(function () { openConsole(); }, 'Пульт из вкладки «Ключи»');
     safeAsync(initConsoleUI, 'Пульт ИИ');
-  }, 'Пульт из вкладки «Ключи»'));
+  });
   header.appendChild(btn);
 }
 
@@ -333,7 +398,11 @@ function renderConsoleQuickCard() {
   card.innerHTML = '';
   const settings = getAiSettings();
   const roles = [
-    ['theorist', 'Теоретик'], ['technician', 'Техник'], ['direct', 'Прямой режим'], ['router', 'Маршрутизатор'], ['doctor', 'Доктор']
+    ['theorist', 'Теоретик'],
+    ['technician', 'Техник'],
+    ['direct', 'Прямой режим'],
+    ['router', 'Маршрутизатор'],
+    ['doctor', 'Доктор']
   ];
   card.appendChild(el('span', { class: 'preview-card__title', text: '🎛 Текущие модели ролей' }));
   for (const pair of roles) {
@@ -341,7 +410,9 @@ function renderConsoleQuickCard() {
     card.appendChild(el('span', { class: 'preview-card__meta', text: pair[1] + ': ' + model }));
   }
   const openBtn = el('button', { class: 'btn btn--primary btn--compact', type: 'button', text: 'Открыть Пульт ИИ' });
-  openBtn.addEventListener('click', () => safe(() => openConsole(), 'Пульт ИИ'));
+  openBtn.addEventListener('click', function () {
+    safe(function () { openConsole(); }, 'Пульт ИИ');
+  });
   card.appendChild(openBtn);
 }
 
@@ -357,20 +428,19 @@ async function renderKeysScreen() {
   for (const key of list) {
     const row = el('div', { class: 'key-row' + (key.isActive ? ' project-card--active' : '') });
     row.appendChild(el('span', { class: 'file-row__icon', text: '🔑' }));
-    const info = el('div', { class: 'key-row__info' }, [
+    row.appendChild(el('div', { class: 'key-row__info' }, [
       el('span', { class: 'key-row__name', text: key.name || 'Шлюз' }),
       el('span', { class: 'key-row__meta', text: (key.provider || 'custom') + ' • ' + (key.baseUrl || 'без URL') }),
       el('span', { class: 'key-row__meta', text: key.isActive ? '● активный профиль' : '○ неактивен' + (key.githubToken ? ' • есть GitHub-токен' : '') })
-    ]);
-    row.appendChild(info);
+    ]));
     const actions = el('div', { class: 'preview-card__actions' });
     if (!key.isActive) {
       const activateBtn = el('button', { class: 'btn btn--ghost btn--compact', type: 'button', text: 'Активировать' });
-      activateBtn.addEventListener('click', (event) => {
+      activateBtn.addEventListener('click', function (event) {
         event.stopPropagation();
-        safeAsync(async () => {
+        safeAsync(async function () {
           await setActiveKeyProfile(key.id);
-          await applyActiveProfile();
+          await applyProfileToAi(key);
           await renderKeysScreen();
           toast('Профиль ключа активирован', 'success');
         }, 'Активация ключа');
@@ -378,10 +448,10 @@ async function renderKeysScreen() {
       actions.appendChild(activateBtn);
     }
     const deleteBtn = el('button', { class: 'btn btn--ghost btn--compact', type: 'button', text: '🗑' });
-    deleteBtn.addEventListener('click', (event) => {
+    deleteBtn.addEventListener('click', function (event) {
       event.stopPropagation();
       if (!window.confirm('Удалить профиль ключа «' + (key.name || 'Шлюз') + '»?')) return;
-      safeAsync(async () => {
+      safeAsync(async function () {
         await deleteKeyProfile(key.id);
         await renderKeysScreen();
         toast('Профиль ключа удалён');
@@ -398,10 +468,11 @@ function bindKeysScreen() {
   if (app.keysBound) return;
   app.keysBound = true;
   const form = byId('keyForm');
-  if (form) {
-    form.addEventListener('submit', (event) => {
+  if (form && !form.getAttribute('data-forge-bound')) {
+    form.setAttribute('data-forge-bound', '1');
+    form.addEventListener('submit', function (event) {
       event.preventDefault();
-      safeAsync(async () => {
+      safeAsync(async function () {
         const provider = (byId('keyProvider') || {}).value || 'custom';
         const name = String((byId('keyName') || {}).value || '').trim() || 'Новый шлюз';
         const value = String((byId('keyValue') || {}).value || '').trim();
@@ -409,7 +480,7 @@ function bindKeysScreen() {
           toast('Введите секретный ключ', 'error');
           return;
         }
-        const saved = await saveKeyProfile({ name, provider, apiKey: value, isActive: false });
+        const saved = await saveKeyProfile({ name: name, provider: provider, apiKey: value, isActive: false });
         await setActiveKeyProfile(saved.id);
         await applyProfileToAi(saved);
         const keyValue = byId('keyValue');
@@ -428,7 +499,7 @@ function bindKeysScreen() {
 async function selectProject(projectId) {
   await setActiveProject(projectId);
   await refreshProjectState();
-  await refreshChatProject();
+  await refreshChatContext();
   await refreshDoctorContext();
   await refreshFilesScreen();
   await renderProjectsScreen();
@@ -453,9 +524,14 @@ async function renderProjectsScreen() {
       el('span', { class: 'project-card__meta', text: project.isActive ? '● активный проект' : '○ неактивен' })
     ]));
     const openBtn = el('button', { class: 'btn btn--ghost btn--compact', type: 'button', text: 'Открыть' });
-    openBtn.addEventListener('click', () => safeAsync(() => selectProject(project.id), 'Выбор проекта'));
+    openBtn.addEventListener('click', function (event) {
+      event.stopPropagation();
+      safeAsync(function () { return selectProject(project.id); }, 'Выбор проекта');
+    });
     card.appendChild(openBtn);
-    card.addEventListener('click', () => safeAsync(() => selectProject(project.id), 'Выбор проекта'));
+    card.addEventListener('click', function () {
+      safeAsync(function () { return selectProject(project.id); }, 'Выбор проекта');
+    });
     box.appendChild(card);
   }
 }
@@ -465,45 +541,52 @@ function bindProjectsScreen() {
   app.projectsBound = true;
   const newBtn = byId('btnNewProject');
   const form = byId('projectForm');
-  if (newBtn && form) {
-    newBtn.addEventListener('click', () => safe(() => { form.hidden = !form.hidden; }, 'Форма проекта'));
+  if (newBtn && form && !newBtn.getAttribute('data-forge-bound')) {
+    newBtn.setAttribute('data-forge-bound', '1');
+    newBtn.addEventListener('click', function () {
+      safe(function () { form.hidden = !form.hidden; }, 'Форма проекта');
+    });
   }
-  if (form) {
-    form.addEventListener('submit', (event) => {
+  if (form && !form.getAttribute('data-forge-bound')) {
+    form.setAttribute('data-forge-bound', '1');
+    form.addEventListener('submit', function (event) {
       event.preventDefault();
-      safeAsync(async () => {
+      safeAsync(async function () {
         const repoRaw = String((byId('projectRepo') || {}).value || '').trim();
         const branch = String((byId('projectBranch') || {}).value || '').trim() || 'main';
-        const name = String((byId('projectName') || {}).value || '').trim();
         if (!repoRaw) {
           toast('Укажите репозиторий в формате owner/repo', 'error');
           return;
         }
-        const parts = repoRaw.split('/').map((s) => s.trim()).filter(Boolean);
+        const parts = repoRaw.split('/').map(function (s) { return s.trim(); }).filter(Boolean);
         const owner = parts.length >= 2 ? parts[0] : '';
         const repo = parts.length >= 2 ? parts[1] : parts[0];
         const key = await getActiveKeyProfile();
         const project = await saveProject({
-          owner, repo, branch,
+          owner: owner,
+          repo: repo,
+          branch: branch,
           keyId: key ? key.id : null,
           isActive: true
         });
         await setActiveProject(project.id);
         configureGithub({
-          owner, repo, branch,
+          owner: owner,
+          repo: repo,
+          branch: branch,
           token: key && key.githubToken ? key.githubToken : ''
         });
         await refreshProjectState();
-        await refreshChatProject();
+        await refreshChatContext();
         await refreshDoctorContext();
         await refreshFilesScreen();
         await renderProjectsScreen();
         form.hidden = true;
-        for (const id of ['projectName', 'projectRepo', 'projectBranch']) {
-          const input = byId(id);
-          if (input && id !== 'projectBranch') input.value = '';
-        }
-        toast('Проект «' + (repo || name) + '» создан, ключ привязан (keyId)', 'success');
+        const nameInput = byId('projectName');
+        const repoInput = byId('projectRepo');
+        if (nameInput) nameInput.value = '';
+        if (repoInput) repoInput.value = '';
+        toast('Проект «' + repo + '» создан, ключ привязан (keyId)', 'success');
       }, 'Создание проекта');
     });
   }
@@ -513,22 +596,26 @@ function bindProjectsScreen() {
 
 export async function initApp() {
   // ФАЗА 1: только DOM — до любых обращений к IndexedDB и сети
+  safe(injectLayoutFix, 'CSS-фикс раскладки разделов');
   safe(bindNavigationTabs, 'Нижние вкладки (5 шт.)');
   safe(bindDrawer, 'Боковое меню ☰');
   safe(bindHeaderButtons, 'Шапка: память, 🎛, 🌐');
   safe(bindStartWizard, 'Мастер старта 🚀');
-  safe(bindLegacyWizard, 'Старый мастер (шаблон)');
-  safe(bindConsoleBackdrop, 'Пульт ИИ (фон)');
+  safe(bindLegacyWizard, 'Старый мастер и фон Пульта');
 
   // ФАЗА 2: IndexedDB, сеть и связка модулей
-  await safeAsync(() => initDB(), 'IndexedDB');
-  safe(() => initEconomy(), 'Модуль экономики');
-  await safeAsync(applyActiveProfile, 'Профиль ключа → AI и тарифы');
-  await safeAsync(() => initConsoleUI(), 'Пульт тонких настроек ИИ');
-  await safeAsync(() => initChatUI(), 'Чат: комнаты и лента');
-  await safeAsync(() => initDoctorUI(), 'Вкладка «Доктор»');
-  safe(() => initModals(), 'Менеджер файлов и память');
-  safe(() => initOnboarding(), 'Мастер старта (5 шагов)');
+  await safeAsync(function () { return initDB(); }, 'IndexedDB');
+  safe(function () { initEconomy(); }, 'Модуль экономики');
+  await safeAsync(async function () {
+    const profile = await getActiveKeyProfile();
+    await applyProfileToAi(profile);
+    return profile;
+  }, 'Профиль ключа → AI и тарифы');
+  await safeAsync(function () { return initConsoleUI(); }, 'Пульт тонких настроек ИИ');
+  await safeAsync(function () { return initChatUI(); }, 'Чат: комнаты, ветки и отправка');
+  await safeAsync(function () { return initDoctorUI(); }, 'Вкладка «Доктор»');
+  safe(function () { initModals(); }, 'Менеджер файлов и память');
+  safe(function () { initOnboarding(); }, 'Мастер старта (5 шагов)');
   safe(bindKeysScreen, 'Вкладка «Ключи»');
   safe(bindProjectsScreen, 'Вкладка «Проекты»');
   await safeAsync(refreshProjectState, 'Состояние активного проекта');
@@ -538,6 +625,6 @@ export async function initApp() {
 }
 
 // Точка входа: запускаем приложение, любой критический сбой — в красный баннер
-initApp().catch((err) => {
+initApp().catch(function (err) {
   showError('Критический сбой запуска ForgeCore: ' + ((err && err.message) || err));
 });
